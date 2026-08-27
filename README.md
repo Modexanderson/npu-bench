@@ -6,8 +6,8 @@ model across whatever execution providers are available on the
 machine -- NPU, GPU, CPU -- and reports latency, throughput, and
 memory side by side.
 
-> **Status:** early scaffold. The CLI surface exists; device
-> detection and benchmarking land over the next several days.
+> **Status:** early. Device detection (`npu-bench devices`) works;
+> actual benchmarking (`npu-bench run`) lands over the next few days.
 
 ## Why ONNX Runtime + DirectML, not a vendor SDK
 
@@ -65,10 +65,22 @@ pip install npu-bench[directml]
 
 ```bash
 npu-bench devices   # list available compute devices and execution providers
-npu-bench run       # benchmark a model (--model, --device)
+npu-bench run       # benchmark a model (--model, --device) -- not implemented yet
 ```
 
-Neither command is implemented yet -- this is the Day 1 scaffold.
+`devices` output on a Ryzen AI 9 HX 370 with `onnxruntime-directml` installed:
+
+```
+                          npu-bench: detected devices
++-----------------------------------------------------------------------------+
+| Type | Name                                 | Vendor        | Execution... |
+|------+--------------------------------------+---------------+--------------|
+| NPU  | NPU Compute Accelerator Device       | AMD           | DmlExecu...  |
+| GPU  | NVIDIA GeForce RTX 4070 Laptop GPU    | NVIDIA        | DmlExecu...  |
+| GPU  | AMD Radeon(TM) 890M Graphics          | AMD           | DmlExecu...  |
+| CPU  | AMD64 Family 26 Model 36 Stepping 0   | -             | CPUExecu...  |
++-----------------------------------------------------------------------------+
+```
 
 ## Development
 
