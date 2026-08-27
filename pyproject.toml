@@ -1,0 +1,76 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "npu-bench"
+version = "0.0.1"
+description = "Benchmarking toolkit for AMD/Intel NPUs and other on-device AI accelerators, via ONNX Runtime."
+readme = "README.md"
+license = "MIT"
+authors = [
+    { name = "Mordecai Shekwogaza", email = "mordecai.a.d@gmail.com" },
+]
+requires-python = ">=3.9"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Hardware",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    "click>=8.1",
+    "numpy>=1.24",
+    "rich>=13.0",
+]
+
+# onnxruntime is deliberately NOT a base dependency: onnxruntime and
+# onnxruntime-directml both provide the same top-level `onnxruntime`
+# module and cannot coexist in one environment. Pick the extra that
+# matches what you want to benchmark, rather than npu-bench choosing
+# for you.
+[project.optional-dependencies]
+cpu = ["onnxruntime>=1.20"]
+# Windows-only. Adds the DmlExecutionProvider (DirectML), which can
+# target 'gpu', 'npu', or 'any' compute device via a device_filter --
+# the most portable way to reach an NPU across AMD/Intel/Qualcomm
+# hardware without a vendor-specific SDK.
+directml = ["onnxruntime-directml>=1.20"]
+report = ["matplotlib>=3.8"]
+dev = [
+    "onnxruntime>=1.20",
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+    "ruff>=0.4",
+]
+
+[project.urls]
+Homepage = "https://github.com/modexanderson/npu-bench"
+Repository = "https://github.com/modexanderson/npu-bench"
+Issues = "https://github.com/modexanderson/npu-bench/issues"
+
+[project.scripts]
+npu-bench = "npu_bench.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/npu_bench"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

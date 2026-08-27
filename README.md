@@ -1,0 +1,83 @@
+# npu-bench
+
+Benchmarking toolkit for AMD/Intel NPUs and other on-device AI
+accelerators, built on [ONNX Runtime](https://onnxruntime.ai). Runs a
+model across whatever execution providers are available on the
+machine -- NPU, GPU, CPU -- and reports latency, throughput, and
+memory side by side.
+
+> **Status:** early scaffold. The CLI surface exists; device
+> detection and benchmarking land over the next several days.
+
+## Why ONNX Runtime + DirectML, not a vendor SDK
+
+NPU access on Windows generally comes through one of two paths:
+
+- **A vendor SDK**, e.g. [AMD's Ryzen AI Software](https://ryzenai.docs.amd.com/en/latest/),
+  which registers ONNX Runtime's Vitis AI execution provider. It's the
+  deepest integration for AMD's XDNA NPUs specifically, but it's a
+  separate install with its own drivers, and it only covers AMD.
+- **[DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html)**,
+  a DirectX 12-based ML library that ONNX Runtime exposes as the
+  `DmlExecutionProvider`. It's just a `pip install`, and it works
+  across AMD, Intel, and Qualcomm NPUs (and GPUs) through one common
+  API, via a `device_filter` option (`"npu"`, `"gpu"`, or `"any"`).
+
+For a benchmarking tool meant to compare devices across vendors
+without asking users to install a different SDK per chip, DirectML is
+the right default. A vendor-SDK backend (starting with Vitis AI, since
+that's the hardware this project is developed and tested on) is worth
+adding later as an optional, deeper-optimization path -- not the
+default one.
+
+```python
+import onnxruntime as ort
+
+session = ort.InferenceSession(
+    "model.onnx",
+    providers=[("DmlExecutionProvider", {"device_filter": "npu"})],
+)
+```
+
+One real constraint worth flagging early: the DirectML execution
+provider doesn't support ONNX Runtime's memory pattern optimization or
+parallel execution -- `enable_mem_pattern` and `execution_mode` need
+to be set accordingly on the session options, or session creation
+errors out. `npu-bench` handles this internally once the benchmark
+runner lands (Day 4).
+
+## Installation
+
+`onnxruntime` and `onnxruntime-directml` both provide the same
+`onnxruntime` module and can't be installed together, so `npu-bench`
+doesn't pick one for you -- install whichever matches what you want to
+benchmark:
+
+```bash
+# CPU baseline only, any OS
+pip install npu-bench[cpu]
+
+# NPU/GPU via DirectML, Windows only
+pip install npu-bench[directml]
+```
+
+## Usage
+
+```bash
+npu-bench devices   # list available compute devices and execution providers
+npu-bench run       # benchmark a model (--model, --device)
+```
+
+Neither command is implemented yet -- this is the Day 1 scaffold.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+ruff check .
+```
+
+## License
+
+MIT
