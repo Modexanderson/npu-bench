@@ -16,10 +16,11 @@ def invoke(*args: str):
 class TestMainGroup:
     def test_shows_help_with_no_args(self) -> None:
         result = invoke()
-        # Click's no_args_is_help prints full help text here, but still
-        # exits 2 (its usage-error code) rather than 0 -- verified
-        # behavior on click 8.5, not the more intuitive-sounding 0.
-        assert result.exit_code == 2
+        # Click's own exit code for a bare no_args_is_help invocation
+        # isn't stable across versions our >=8.1 constraint allows --
+        # verified 0 on 8.1.x (what Python 3.9 resolves to) but 2 on
+        # 8.5.0 (what 3.11+ resolves to). The thing that actually
+        # matters -- that help text is shown at all -- is stable.
         assert "benchmark NPUs" in result.output
 
     def test_version_flag_reports_the_package_version(self) -> None:
