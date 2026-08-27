@@ -40,15 +40,15 @@ dependencies = [
 # matches what you want to benchmark, rather than npu-bench choosing
 # for you.
 [project.optional-dependencies]
-cpu = ["onnxruntime>=1.20"]
+cpu = ["onnxruntime"]
 # Windows-only. Adds the DmlExecutionProvider (DirectML), which can
 # target 'gpu', 'npu', or 'any' compute device via a device_filter --
 # the most portable way to reach an NPU across AMD/Intel/Qualcomm
 # hardware without a vendor-specific SDK.
-directml = ["onnxruntime-directml>=1.20"]
+directml = ["onnxruntime-directml"]
 report = ["matplotlib>=3.8"]
 dev = [
-    "onnxruntime>=1.20",
+    "onnxruntime",
     "pytest>=7.4",
     "pytest-cov>=4.1",
     "ruff>=0.4",
