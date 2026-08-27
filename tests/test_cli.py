@@ -10,6 +10,7 @@ from click.testing import CliRunner
 from npu_bench import __version__
 from npu_bench.cli import main
 from npu_bench.devices import Device
+from npu_bench.models import ChecksumMismatchError, ModelSpec
 
 
 def invoke(*args: str):
@@ -46,6 +47,10 @@ class TestMainGroup:
     def test_help_lists_run_command(self) -> None:
         result = invoke("--help")
         assert "run" in result.output
+
+    def test_help_lists_models_command(self) -> None:
+        result = invoke("--help")
+        assert "models" in result.output
 
 
 class TestDevicesCommand:
@@ -94,6 +99,52 @@ class TestDevicesCommand:
         )
         result = invoke("devices")
         assert "No NPU detected" not in result.output
+
+
+class TestModelsCommand:
+    def test_help_lists_list_and_download_subcommands(self) -> None:
+        result = invoke("models", "--help")
+        assert result.exit_code == 0
+        assert "list" in result.output
+        assert "download" in result.output
+
+    def test_list_shows_registered_models(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "npu_bench.cli.list_models",
+            lambda: [
+                ModelSpec(
+                    name="mobilenetv2",
+                    url="https://example.com/m.onnx",
+                    filename="m.onnx",
+                    sha256="abc",
+                    size_bytes=1024 * 1024,
+                    description="A test model",
+                )
+            ],
+        )
+        result = invoke("models", "list")
+        assert result.exit_code == 0
+        assert "mobilenetv2" in result.output
+        assert "A test model" in result.output
+
+    def test_download_reports_the_cached_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("npu_bench.cli.get_model", lambda name: f"/cache/{name}.onnx")
+        result = invoke("models", "download", "mobilenetv2")
+        assert result.exit_code == 0
+        assert "/cache/mobilenetv2.onnx" in result.output
+
+    def test_download_reports_zoo_errors_as_a_clean_cli_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def raise_checksum_error(name: str):
+            raise ChecksumMismatchError(f"{name}: checksum mismatch")
+
+        monkeypatch.setattr("npu_bench.cli.get_model", raise_checksum_error)
+        result = invoke("models", "download", "mobilenetv2")
+        assert result.exit_code != 0
+        assert "checksum mismatch" in result.output
+        # A clean CLI error, not a raw traceback.
+        assert "Traceback" not in result.output
 
 
 class TestRunCommand:

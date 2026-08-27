@@ -8,6 +8,7 @@ from rich.table import Table
 
 from npu_bench import __version__
 from npu_bench.devices import detect_devices
+from npu_bench.models import ModelZooError, get_model, list_models
 
 
 @click.group(no_args_is_help=True)
@@ -44,6 +45,37 @@ def devices() -> None:
             "No NPU detected (or no matching execution provider installed -- "
             "see the README for onnxruntime-directml setup)."
         )
+
+
+@main.group(no_args_is_help=True)
+def models() -> None:
+    """Manage the built-in model zoo (list, download)."""
+
+
+@models.command("list")
+def models_list() -> None:
+    """List the models available in the built-in zoo."""
+    table = Table(title="npu-bench: model zoo")
+    table.add_column("Name", style="bold")
+    table.add_column("Size")
+    table.add_column("Description")
+
+    for spec in sorted(list_models(), key=lambda s: s.name):
+        size_mb = spec.size_bytes / (1024 * 1024)
+        table.add_row(spec.name, f"{size_mb:.1f} MB", spec.description)
+
+    Console().print(table)
+
+
+@models.command("download")
+@click.argument("name")
+def models_download(name: str) -> None:
+    """Download NAME (and verify its checksum) into the local cache."""
+    try:
+        path = get_model(name)
+    except ModelZooError as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"{name}: {path}")
 
 
 @main.command()

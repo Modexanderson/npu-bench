@@ -13,6 +13,7 @@ venv/
 htmlcov/
 .mypy_cache/
 *.onnx
+!tests/fixtures/*.onnx
 .npu-bench/
 reports/
 .env

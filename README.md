@@ -64,9 +64,18 @@ pip install npu-bench[directml]
 ## Usage
 
 ```bash
-npu-bench devices   # list available compute devices and execution providers
-npu-bench run       # benchmark a model (--model, --device) -- not implemented yet
+npu-bench devices               # list available compute devices and execution providers
+npu-bench models list           # list the built-in model zoo
+npu-bench models download NAME  # download and verify a model, caching it in ~/.npu-bench/models
+npu-bench run                   # benchmark a model (--model, --device) -- not implemented yet
 ```
+
+The model zoo currently has four entries -- `mobilenetv2`, `resnet50`,
+`bert-tiny` (a small BERT with random weights, useful for
+latency/throughput timing even though its outputs aren't meaningful),
+and `whisper-tiny` (audio encoder only). Every download is verified by
+SHA256 against a hash recorded in `models.py`, checked against the
+actual published file -- not copied from documentation.
 
 `devices` output on a Ryzen AI 9 HX 370 with `onnxruntime-directml` installed:
 
