@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import click
 from rich.console import Console
 from rich.table import Table
 
 from npu_bench import __version__
 from npu_bench.devices import detect_devices
-from npu_bench.models import ModelZooError, get_model, list_models
+from npu_bench.models import MODEL_ZOO, ModelZooError, get_model, list_models
+from npu_bench.runner import BenchmarkError, run_benchmark
 
 
 @click.group(no_args_is_help=True)
@@ -78,12 +81,53 @@ def models_download(name: str) -> None:
     click.echo(f"{name}: {path}")
 
 
+def _resolve_model(model: str) -> str:
+    """Resolves MODEL to a local file path -- either a zoo name
+    (downloaded/cached first) or a path that already exists."""
+    if model in MODEL_ZOO:
+        return str(get_model(model))
+    if not Path(model).exists():
+        raise click.ClickException(
+            f"{model!r} isn't a zoo model ({', '.join(sorted(MODEL_ZOO))}) or an existing file."
+        )
+    return model
+
+
 @main.command()
-@click.option("--model", help="Path to an ONNX model, or a name from the built-in model zoo.")
 @click.option(
-    "--device", default="npu", show_default=True, help="Device to benchmark: npu, gpu, or cpu."
+    "--model",
+    required=True,
+    help="Path to an ONNX model, or a name from the built-in model zoo.",
 )
-def run(model: str | None, device: str) -> None:
+@click.option(
+    "--device",
+    type=click.Choice(["npu", "gpu", "cpu"]),
+    default="npu",
+    show_default=True,
+    help="Device to benchmark.",
+)
+@click.option("--warmup", default=5, show_default=True, help="Untimed warmup runs.")
+@click.option("--iterations", default=20, show_default=True, help="Timed runs to measure.")
+def run(model: str, device: str, warmup: int, iterations: int) -> None:
     """Run a benchmark and report latency/throughput."""
-    click.echo(f"Benchmarking not yet implemented (model: {model!r}, device: {device!r})")
-    raise SystemExit(1)
+    model_path = _resolve_model(model)
+
+    try:
+        result = run_benchmark(model_path, device, warmup=warmup, iterations=iterations)
+    except (BenchmarkError, ModelZooError) as error:
+        raise click.ClickException(str(error)) from error
+
+    table = Table(title=f"npu-bench: {model} on {result.provider}")
+    table.add_column("Metric")
+    table.add_column("Value", justify="right")
+    table.add_row("Device", result.device.upper())
+    table.add_row("Warmup runs", str(result.warmup_runs))
+    table.add_row("Timed runs", str(result.timed_runs))
+    table.add_row("Mean latency", f"{result.mean_ms:.2f} ms")
+    table.add_row("p50 latency", f"{result.p50_ms:.2f} ms")
+    table.add_row("p95 latency", f"{result.p95_ms:.2f} ms")
+    table.add_row("p99 latency", f"{result.p99_ms:.2f} ms")
+    table.add_row("Min / Max", f"{result.min_ms:.2f} / {result.max_ms:.2f} ms")
+    table.add_row("Throughput", f"{result.throughput_ips:.1f} inferences/sec")
+
+    Console().print(table)

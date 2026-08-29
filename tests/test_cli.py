@@ -1,6 +1,7 @@
-"""Tests for the CLI. `devices` is real (backed by npu_bench.devices,
-tested in test_devices.py -- these tests just check the CLI wires it
-up correctly); `run` is still a stub."""
+"""Tests for the CLI wiring. The real logic behind each command
+(device detection, model zoo, benchmark runner) has its own test
+module -- these tests just check the CLI calls into it correctly and
+renders/handles the result."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from npu_bench import __version__
 from npu_bench.cli import main
 from npu_bench.devices import Device
 from npu_bench.models import ChecksumMismatchError, ModelSpec
+from npu_bench.runner import BenchmarkError, BenchmarkResult
 
 
 def invoke(*args: str):
@@ -148,21 +150,98 @@ class TestModelsCommand:
 
 
 class TestRunCommand:
-    def test_exists_and_is_reachable(self) -> None:
+    def _mock_benchmark(self, monkeypatch: pytest.MonkeyPatch, **overrides) -> None:
+        defaults = dict(
+            model="resolved-model.onnx",
+            device="npu",
+            provider="DmlExecutionProvider",
+            warmup_runs=5,
+            latencies_ms=(1.0, 2.0, 3.0),
+        )
+        defaults.update(overrides)
+        monkeypatch.setattr("npu_bench.cli._resolve_model", lambda model: defaults["model"])
+        monkeypatch.setattr(
+            "npu_bench.cli.run_benchmark", lambda *a, **k: BenchmarkResult(**defaults)
+        )
+
+    def test_requires_the_model_option(self) -> None:
         result = invoke("run")
-        assert result.exit_code != 0  # not implemented yet
+        assert result.exit_code != 0
+        assert "--model" in result.output
 
-    def test_defaults_device_to_npu(self) -> None:
-        result = invoke("run")
-        assert "device: 'npu'" in result.output
+    def test_reports_results_for_a_successful_benchmark(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._mock_benchmark(monkeypatch)
+        result = invoke("run", "--model", "mobilenetv2")
+        assert result.exit_code == 0
+        assert "DmlExecutionProvider" in result.output
+        assert "NPU" in result.output
 
-    def test_accepts_model_option(self) -> None:
-        result = invoke("run", "--model", "mobilenet.onnx")
-        assert "mobilenet.onnx" in result.output
+    def test_passes_device_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured = {}
 
-    def test_accepts_device_option(self) -> None:
-        result = invoke("run", "--device", "cpu")
-        assert "device: 'cpu'" in result.output
+        def fake_run_benchmark(model_path, device, **kwargs):
+            captured["device"] = device
+            return BenchmarkResult(
+                model=model_path,
+                device=device,
+                provider="CPUExecutionProvider",
+                warmup_runs=5,
+                latencies_ms=(1.0,),
+            )
+
+        monkeypatch.setattr("npu_bench.cli._resolve_model", lambda model: model)
+        monkeypatch.setattr("npu_bench.cli.run_benchmark", fake_run_benchmark)
+
+        invoke("run", "--model", "m.onnx", "--device", "cpu")
+
+        assert captured["device"] == "cpu"
+
+    def test_rejects_an_unknown_device_choice(self) -> None:
+        result = invoke("run", "--model", "m.onnx", "--device", "tpu")
+        assert result.exit_code != 0
+
+    def test_passes_warmup_and_iterations_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured = {}
+
+        def fake_run_benchmark(model_path, device, *, warmup, iterations):
+            captured["warmup"] = warmup
+            captured["iterations"] = iterations
+            return BenchmarkResult(
+                model=model_path,
+                device=device,
+                provider="CPUExecutionProvider",
+                warmup_runs=warmup,
+                latencies_ms=(1.0,),
+            )
+
+        monkeypatch.setattr("npu_bench.cli._resolve_model", lambda model: model)
+        monkeypatch.setattr("npu_bench.cli.run_benchmark", fake_run_benchmark)
+
+        invoke("run", "--model", "m.onnx", "--warmup", "2", "--iterations", "7")
+
+        assert captured == {"warmup": 2, "iterations": 7}
+
+    def test_reports_a_benchmark_error_as_a_clean_cli_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def raise_benchmark_error(*a, **k):
+            raise BenchmarkError("No npu device detected on this machine.")
+
+        monkeypatch.setattr("npu_bench.cli._resolve_model", lambda model: model)
+        monkeypatch.setattr("npu_bench.cli.run_benchmark", raise_benchmark_error)
+
+        result = invoke("run", "--model", "m.onnx")
+
+        assert result.exit_code != 0
+        assert "No npu device detected" in result.output
+        assert "Traceback" not in result.output
+
+    def test_unresolvable_model_is_a_clean_cli_error(self) -> None:
+        result = invoke("run", "--model", "not-a-zoo-name-or-a-real-path.onnx")
+        assert result.exit_code != 0
+        assert "Traceback" not in result.output
 
     def test_help_text(self) -> None:
         result = invoke("run", "--help")

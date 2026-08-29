@@ -1,0 +1,247 @@
+"""The benchmark runner: load a model on a chosen device, warm up,
+then time a fixed number of inference runs and report latency
+percentiles and throughput.
+
+Input generation is deliberately model-agnostic: rather than hardcode
+per-model input shapes (fragile, and wrong the moment a different
+model gets benchmarked), inputs are built by introspecting the
+session's own declared input shapes and dtypes (`session.get_inputs()`)
+and substituting a concrete size for any dynamic/symbolic dimension.
+This works for MobileNet's single image tensor, BERT's three int64
+tensors, or anything else with the same handful of lines.
+"""
+
+from __future__ import annotations
+
+import statistics
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+import numpy as np
+
+
+class BenchmarkError(RuntimeError):
+    """Raised when a benchmark can't run at all -- no matching device,
+    no matching execution provider, or the session/inference calls
+    themselves fail. Not raised for slow-but-successful runs."""
+
+
+class InferenceSession(Protocol):
+    """The subset of onnxruntime.InferenceSession this module actually
+    uses -- lets tests supply a fake session with no onnxruntime
+    dependency and no real model file."""
+
+    def get_inputs(self) -> list[Any]: ...
+    def run(self, output_names: list[str] | None, input_feed: dict[str, Any]) -> list[Any]: ...
+
+
+_ONNX_DTYPE_TO_NUMPY: dict[str, Any] = {
+    "tensor(float)": np.float32,
+    "tensor(float16)": np.float16,
+    "tensor(double)": np.float64,
+    "tensor(int64)": np.int64,
+    "tensor(int32)": np.int32,
+    "tensor(int16)": np.int16,
+    "tensor(int8)": np.int8,
+    "tensor(uint8)": np.uint8,
+    "tensor(bool)": np.bool_,
+}
+
+
+def _concrete_dim(dim: object, default: int = 1) -> int:
+    """ONNX Runtime reports a dynamic axis as a non-positive int, a
+    symbolic name string, or None depending on how the model was
+    exported -- treat anything that isn't a genuine positive size as
+    "pick something reasonable"."""
+    return dim if isinstance(dim, int) and dim > 0 else default
+
+
+def generate_dummy_inputs(session: InferenceSession) -> dict[str, np.ndarray]:
+    """Builds a random input feed matching `session`'s declared input
+    shapes and dtypes. Good enough for timing (garbage-in latency is
+    the same as real-input latency for almost every op ONNX Runtime
+    ships), not for checking the model's actual output.
+
+    Integer inputs get values from {0, 1} regardless of what the
+    tensor is actually for. A wider range once caused a real failure
+    against bert-tiny: an int64 "token_type_ids" input is an index
+    into an embedding table, and that table's size isn't visible from
+    get_inputs() at all (it's an internal weight shape, not part of
+    the input's declared shape/type) -- a value valid for one model's
+    table is out of bounds for another's. {0, 1} is safe against any
+    real embedding table (nothing meaningful has fewer than 2 rows)
+    and costs nothing extra: a Gather op's latency doesn't depend on
+    which valid index it looks up.
+    """
+    feed: dict[str, np.ndarray] = {}
+    for node in session.get_inputs():
+        shape = tuple(_concrete_dim(dim) for dim in node.shape)
+        dtype = _ONNX_DTYPE_TO_NUMPY.get(node.type, np.float32)
+
+        if dtype == np.bool_ or np.issubdtype(dtype, np.integer):
+            data = np.random.randint(0, 2, size=shape).astype(dtype)
+        else:
+            data = np.random.rand(*shape).astype(dtype)
+
+        feed[node.name] = data
+    return feed
+
+
+@dataclass(frozen=True)
+class BenchmarkResult:
+    model: str
+    device: str
+    provider: str
+    warmup_runs: int
+    #: One entry per timed run, in order -- everything else on this
+    #: class is derived from this.
+    latencies_ms: tuple[float, ...]
+
+    @property
+    def timed_runs(self) -> int:
+        return len(self.latencies_ms)
+
+    @property
+    def mean_ms(self) -> float:
+        return statistics.fmean(self.latencies_ms) if self.latencies_ms else 0.0
+
+    @property
+    def min_ms(self) -> float:
+        return min(self.latencies_ms) if self.latencies_ms else 0.0
+
+    @property
+    def max_ms(self) -> float:
+        return max(self.latencies_ms) if self.latencies_ms else 0.0
+
+    def _percentile(self, p: float) -> float:
+        # Linear-interpolation percentile (the same method NumPy's
+        # default and Excel use) -- avoids a numpy dependency for one
+        # calculation, but matches what people expect from "p95".
+        ordered = sorted(self.latencies_ms)
+        if not ordered:
+            return 0.0
+        rank = (len(ordered) - 1) * p
+        lower = int(rank)
+        upper = min(lower + 1, len(ordered) - 1)
+        if lower == upper:
+            return ordered[lower]
+        return ordered[lower] + (ordered[upper] - ordered[lower]) * (rank - lower)
+
+    @property
+    def p50_ms(self) -> float:
+        return self._percentile(0.50)
+
+    @property
+    def p95_ms(self) -> float:
+        return self._percentile(0.95)
+
+    @property
+    def p99_ms(self) -> float:
+        return self._percentile(0.99)
+
+    @property
+    def throughput_ips(self) -> float:
+        """Inferences per second, derived from mean latency (this is a
+        single-stream, non-batched, non-concurrent measurement -- not
+        a saturation/max-throughput figure)."""
+        return 1000.0 / self.mean_ms if self.mean_ms > 0 else 0.0
+
+
+def _default_create_session(model_path: str, provider: str, device_type: str) -> InferenceSession:
+    import onnxruntime as ort
+
+    sess_options = ort.SessionOptions()
+    if provider == "DmlExecutionProvider":
+        # DirectML doesn't support these -- session creation raises if
+        # they're left at their defaults. Verified during Day 1
+        # research (see README's "Why ONNX Runtime + DirectML" section).
+        sess_options.enable_mem_pattern = False
+        sess_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        provider_spec: str | tuple[str, dict[str, str]] = (
+            provider,
+            {"device_filter": device_type},
+        )
+    else:
+        provider_spec = provider
+
+    session = ort.InferenceSession(
+        model_path, sess_options=sess_options, providers=[provider_spec]
+    )
+
+    # ONNX Runtime doesn't raise when a requested provider can't be
+    # used -- it logs a warning to stderr and silently falls back
+    # (verified on real hardware: 'npu'/'any' device_filter values are
+    # rejected by the standard onnxruntime-directml PyPI build, which
+    # isn't compiled with NPU adapter enumeration, and the session
+    # still comes back successfully, just running on CPU). Reporting
+    # that as a successful "npu" or "gpu" benchmark would be actively
+    # misleading, so check what's actually active before trusting it.
+    active_providers = session.get_providers()
+    if provider not in active_providers:
+        raise BenchmarkError(
+            f"Requested {provider!r} but ONNX Runtime silently fell back to "
+            f"{active_providers!r}. For DirectML, this usually means the installed "
+            f"onnxruntime-directml build doesn't support device_filter={device_type!r} "
+            "-- NPU-targeted filtering needs an NPU-adapter-enumeration build that "
+            "isn't in the standard PyPI package as of onnxruntime-directml 1.24.4."
+        )
+    return session
+
+
+def run_benchmark(
+    model_path: str | Path,
+    device_type: str,
+    *,
+    warmup: int = 5,
+    iterations: int = 20,
+    devices: list | None = None,
+    create_session: Callable[[str, str, str], InferenceSession] = _default_create_session,
+    generate_inputs: Callable[[InferenceSession], dict[str, Any]] = generate_dummy_inputs,
+) -> BenchmarkResult:
+    """Benchmarks `model_path` on `device_type` ("npu", "gpu", or
+    "cpu"), warming up `warmup` times (untimed) before timing
+    `iterations` individually-measured runs.
+
+    `devices` defaults to a real `detect_devices()` call; injectable so
+    tests don't need real hardware. `create_session`/`generate_inputs`
+    are injectable the same way, so the timing loop and stats above
+    are fully testable without onnxruntime or a real model file.
+    """
+    if devices is None:
+        from npu_bench.devices import detect_devices
+
+        devices = detect_devices()
+
+    matching = [d for d in devices if d.device_type == device_type]
+    if not matching:
+        raise BenchmarkError(f"No {device_type} device detected on this machine.")
+
+    providers = matching[0].providers
+    if not providers:
+        raise BenchmarkError(
+            f"A {device_type} device was detected, but no matching ONNX Runtime "
+            "execution provider is installed for it."
+        )
+    provider = providers[0]
+
+    session = create_session(str(model_path), provider, device_type)
+    inputs = generate_inputs(session)
+
+    for _ in range(warmup):
+        session.run(None, inputs)
+
+    latencies_ms = []
+    for _ in range(iterations):
+        start = time.perf_counter()
+        session.run(None, inputs)
+        latencies_ms.append((time.perf_counter() - start) * 1000)
+
+    return BenchmarkResult(
+        model=str(model_path),
+        device=device_type,
+        provider=provider,
+        warmup_runs=warmup,
+        latencies_ms=tuple(latencies_ms),
+    )

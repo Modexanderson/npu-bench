@@ -1,0 +1,286 @@
+"""Tests for the benchmark runner. Session creation and inference
+calls are always faked -- no test here touches onnxruntime or a real
+model file, matching the pattern used for devices.py/models.py."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pytest
+
+from npu_bench.devices import Device
+from npu_bench.runner import (
+    BenchmarkError,
+    BenchmarkResult,
+    _default_create_session,
+    generate_dummy_inputs,
+    run_benchmark,
+)
+
+
+@dataclass
+class _FakeNode:
+    name: str
+    shape: list
+    type: str
+
+
+class _FakeSession:
+    def __init__(self, inputs: list[_FakeNode]) -> None:
+        self._inputs = inputs
+        self.run_calls: list[dict] = []
+
+    def get_inputs(self) -> list[_FakeNode]:
+        return self._inputs
+
+    def run(self, output_names, input_feed):
+        self.run_calls.append(input_feed)
+        return [np.zeros(1)]
+
+
+class TestGenerateDummyInputs:
+    def test_uses_declared_shape_and_dtype(self) -> None:
+        session = _FakeSession([_FakeNode("pixel_values", [1, 3, 224, 224], "tensor(float)")])
+        feed = generate_dummy_inputs(session)
+        assert feed["pixel_values"].shape == (1, 3, 224, 224)
+        assert feed["pixel_values"].dtype == np.float32
+
+    def test_replaces_symbolic_dimension_names_with_a_concrete_size(self) -> None:
+        session = _FakeSession(
+            [_FakeNode("input_ids", ["batch_size", "sequence_length"], "tensor(int64)")]
+        )
+        feed = generate_dummy_inputs(session)
+        assert feed["input_ids"].shape == (1, 1)
+
+    def test_replaces_none_dimensions_with_a_concrete_size(self) -> None:
+        session = _FakeSession([_FakeNode("x", [None, 10], "tensor(float)")])
+        feed = generate_dummy_inputs(session)
+        assert feed["x"].shape == (1, 10)
+
+    def test_generates_a_feed_entry_per_input(self) -> None:
+        session = _FakeSession(
+            [
+                _FakeNode("input_ids", [1, 8], "tensor(int64)"),
+                _FakeNode("attention_mask", [1, 8], "tensor(int64)"),
+                _FakeNode("token_type_ids", [1, 8], "tensor(int64)"),
+            ]
+        )
+        feed = generate_dummy_inputs(session)
+        assert set(feed) == {"input_ids", "attention_mask", "token_type_ids"}
+
+    def test_bool_dtype_produces_only_0_and_1(self) -> None:
+        session = _FakeSession([_FakeNode("mask", [100], "tensor(bool)")])
+        feed = generate_dummy_inputs(session)
+        assert feed["mask"].dtype == np.bool_
+        assert set(np.unique(feed["mask"])).issubset({True, False})
+
+    def test_unrecognized_onnx_type_falls_back_to_float32(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(complex64)")])
+        feed = generate_dummy_inputs(session)
+        assert feed["x"].dtype == np.float32
+
+
+class TestBenchmarkResult:
+    def test_mean_ms(self) -> None:
+        result = BenchmarkResult("m", "cpu", "CPUExecutionProvider", 0, (10.0, 20.0, 30.0))
+        assert result.mean_ms == 20.0
+
+    def test_min_and_max_ms(self) -> None:
+        result = BenchmarkResult("m", "cpu", "CPUExecutionProvider", 0, (5.0, 1.0, 9.0))
+        assert result.min_ms == 1.0
+        assert result.max_ms == 9.0
+
+    def test_timed_runs_counts_latencies(self) -> None:
+        result = BenchmarkResult("m", "cpu", "CPUExecutionProvider", 0, (1.0, 2.0, 3.0, 4.0))
+        assert result.timed_runs == 4
+
+    def test_p50_of_an_odd_count_is_the_middle_value(self) -> None:
+        result = BenchmarkResult("m", "cpu", "CPUExecutionProvider", 0, (1.0, 2.0, 3.0))
+        assert result.p50_ms == 2.0
+
+    def test_p50_of_uniform_latencies_equals_that_latency(self) -> None:
+        result = BenchmarkResult("m", "cpu", "CPUExecutionProvider", 0, (7.0,) * 10)
+        assert result.p50_ms == 7.0
+        assert result.p95_ms == 7.0
+        assert result.p99_ms == 7.0
+
+    def test_percentiles_are_nondecreasing(self) -> None:
+        result = BenchmarkResult(
+            "m", "cpu", "CPUExecutionProvider", 0, tuple(float(i) for i in range(1, 101))
+        )
+        assert result.p50_ms <= result.p95_ms <= result.p99_ms <= result.max_ms
+
+    def test_throughput_is_the_inverse_of_mean_latency(self) -> None:
+        result = BenchmarkResult("m", "cpu", "CPUExecutionProvider", 0, (100.0, 100.0))
+        assert result.throughput_ips == pytest.approx(10.0)
+
+    def test_empty_latencies_do_not_crash(self) -> None:
+        result = BenchmarkResult("m", "cpu", "CPUExecutionProvider", 0, ())
+        assert result.mean_ms == 0.0
+        assert result.p50_ms == 0.0
+        assert result.throughput_ips == 0.0
+
+
+class TestDefaultCreateSession:
+    """Guards a real bug found by running against actual hardware:
+    ONNX Runtime doesn't raise when a requested execution provider
+    can't be used (e.g. DirectML's device_filter="npu" against the
+    standard onnxruntime-directml PyPI build, which isn't compiled
+    with NPU adapter enumeration) -- it logs a warning and silently
+    falls back, so a naive caller would report a CPU run as an NPU
+    one. See runner.py and the README's DirectML section."""
+
+    class _FakeOrtSession:
+        def __init__(self, *args, active_providers=(), **kwargs) -> None:
+            self._active_providers = active_providers
+
+        def get_providers(self):
+            return list(self._active_providers)
+
+    def test_raises_when_ort_silently_falls_back_to_a_different_provider(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import onnxruntime as ort
+
+        monkeypatch.setattr(
+            ort,
+            "InferenceSession",
+            lambda *a, **k: self._FakeOrtSession(active_providers=["CPUExecutionProvider"]),
+        )
+
+        with pytest.raises(BenchmarkError, match="silently fell back"):
+            _default_create_session("model.onnx", "DmlExecutionProvider", "npu")
+
+    def test_returns_the_session_when_the_requested_provider_is_actually_active(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import onnxruntime as ort
+
+        fake = self._FakeOrtSession(
+            active_providers=["DmlExecutionProvider", "CPUExecutionProvider"]
+        )
+        monkeypatch.setattr(ort, "InferenceSession", lambda *a, **k: fake)
+
+        result = _default_create_session("model.onnx", "DmlExecutionProvider", "gpu")
+
+        assert result is fake
+
+    def test_cpu_provider_needs_no_active_provider_check_to_pass(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import onnxruntime as ort
+
+        fake = self._FakeOrtSession(active_providers=["CPUExecutionProvider"])
+        monkeypatch.setattr(ort, "InferenceSession", lambda *a, **k: fake)
+
+        result = _default_create_session("model.onnx", "CPUExecutionProvider", "cpu")
+
+        assert result is fake
+
+
+class TestRunBenchmark:
+    def _npu_device(self, providers=("DmlExecutionProvider",)) -> Device:
+        return Device(name="Test NPU", device_type="npu", providers=providers)
+
+    def _fake_create_session(self, session: _FakeSession):
+        calls = []
+
+        def create(model_path: str, provider: str, device_type: str):
+            calls.append((model_path, provider, device_type))
+            return session
+
+        return create, calls
+
+    def test_raises_when_no_matching_device_is_detected(self) -> None:
+        with pytest.raises(BenchmarkError, match="No npu device"):
+            run_benchmark("model.onnx", "npu", devices=[Device(name="CPU", device_type="cpu")])
+
+    def test_raises_when_the_device_has_no_matching_provider(self) -> None:
+        with pytest.raises(BenchmarkError, match="no matching"):
+            run_benchmark(
+                "model.onnx",
+                "npu",
+                devices=[Device(name="Test NPU", device_type="npu", providers=())],
+            )
+
+    def test_uses_the_first_available_provider(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+        create, calls = self._fake_create_session(session)
+
+        run_benchmark(
+            "model.onnx",
+            "npu",
+            warmup=0,
+            iterations=1,
+            devices=[self._npu_device(providers=("DmlExecutionProvider", "CPUExecutionProvider"))],
+            create_session=create,
+        )
+
+        assert calls[0] == ("model.onnx", "DmlExecutionProvider", "npu")
+
+    def test_warmup_runs_are_not_included_in_latencies(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+        create, _ = self._fake_create_session(session)
+
+        result = run_benchmark(
+            "model.onnx",
+            "npu",
+            warmup=3,
+            iterations=5,
+            devices=[self._npu_device()],
+            create_session=create,
+        )
+
+        assert len(session.run_calls) == 8  # 3 warmup + 5 timed
+        assert result.timed_runs == 5
+
+    def test_result_carries_model_device_and_provider(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+        create, _ = self._fake_create_session(session)
+
+        result = run_benchmark(
+            "my-model.onnx",
+            "npu",
+            warmup=0,
+            iterations=1,
+            devices=[self._npu_device()],
+            create_session=create,
+        )
+
+        assert result.model == "my-model.onnx"
+        assert result.device == "npu"
+        assert result.provider == "DmlExecutionProvider"
+
+    def test_uses_the_injected_input_generator(self) -> None:
+        session = _FakeSession([])
+        create, _ = self._fake_create_session(session)
+        sentinel = {"custom": np.zeros(1)}
+
+        run_benchmark(
+            "model.onnx",
+            "npu",
+            warmup=0,
+            iterations=1,
+            devices=[self._npu_device()],
+            create_session=create,
+            generate_inputs=lambda s: sentinel,
+        )
+
+        assert session.run_calls == [sentinel]
+
+    def test_defaults_to_real_detect_devices_when_none_given(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "npu_bench.devices.detect_devices",
+            lambda: [
+                Device(name="Test CPU", device_type="cpu", providers=("CPUExecutionProvider",))
+            ],
+        )
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+        create, calls = self._fake_create_session(session)
+
+        run_benchmark("model.onnx", "cpu", warmup=0, iterations=1, create_session=create)
+
+        assert calls[0] == ("model.onnx", "CPUExecutionProvider", "cpu")
