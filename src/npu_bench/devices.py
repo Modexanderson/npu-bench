@@ -24,8 +24,8 @@ from __future__ import annotations
 import json
 import platform
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
 #: PnP device classes that map to a device type this tool cares about.
 #: ComputeAccelerator is what this AMD NPU actually reports; other

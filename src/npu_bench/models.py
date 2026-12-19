@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 #: Where downloaded models are cached. Not configurable via env var
 #: yet -- add one if that turns out to matter in practice.

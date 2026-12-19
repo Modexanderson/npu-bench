@@ -11,7 +11,11 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
+        # 3.9 reached end-of-life in Oct 2025 and is no longer
+        # installable via setup-python on the current ubuntu-latest
+        # image ("Version 3.9 ... was not found for Ubuntu 26.04") --
+        # dropped rather than pinned to an older runner image.
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
 

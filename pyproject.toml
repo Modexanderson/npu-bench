@@ -11,7 +11,7 @@ license = "MIT"
 authors = [
     { name = "Mordecai Shekwogaza", email = "mordecai.a.d@gmail.com" },
 ]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
@@ -21,10 +21,10 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: System :: Hardware",
     "Topic :: Software Development :: Testing",
 ]
@@ -41,10 +41,12 @@ dependencies = [
 # for you.
 [project.optional-dependencies]
 cpu = ["onnxruntime"]
-# Windows-only. Adds the DmlExecutionProvider (DirectML), which can
-# target 'gpu', 'npu', or 'any' compute device via a device_filter --
-# the most portable way to reach an NPU across AMD/Intel/Qualcomm
-# hardware without a vendor-specific SDK.
+# Windows-only. Adds the DmlExecutionProvider (DirectML). In
+# principle this reaches 'gpu', 'npu', or 'any' compute device via a
+# device_filter without a vendor-specific SDK -- in practice, the
+# standard PyPI build rejects 'npu'/'any' (see README's "Why ONNX
+# Runtime + DirectML" section), so this only reliably covers 'gpu'
+# today.
 directml = ["onnxruntime-directml"]
 report = ["matplotlib>=3.8"]
 dev = [
@@ -67,7 +69,7 @@ packages = ["src/npu_bench"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
