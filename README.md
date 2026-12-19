@@ -128,6 +128,7 @@ npu-bench devices               # list available compute devices and execution p
 npu-bench models list           # list the built-in model zoo
 npu-bench models download NAME  # download and verify a model, caching it in ~/.npu-bench/models
 npu-bench run --model NAME --device cpu   # benchmark a zoo model or file path
+npu-bench compare --model NAME            # benchmark on NPU, GPU, and CPU side by side
 ```
 
 The model zoo currently has four entries -- `mobilenetv2`, `resnet50`,
@@ -159,6 +160,37 @@ actual published file -- not copied from documentation.
 
 `--device npu` currently fails with a clear error instead of a result
 -- see "Why ONNX Runtime + DirectML" above.
+
+`compare` runs all three side by side and shows a failing device's
+reason in the table instead of aborting the whole comparison:
+
+```
+                   npu-bench: bert-tiny -- NPU vs GPU vs CPU
++-----------------------------------------------------------------------------+
+| Device | Provider                |    Mean |     p50 |     p95 | Throughput |
+|--------+-------------------------+---------+---------+---------+------------|
+| NPU    | No execution provider   |       - |       - |       - |          - |
+|        | for 'npu' actually      |         |         |         |            |
+|        | activated. Tried:       |         |         |         |            |
+| GPU    | DmlExecutionProvider    | 1.50 ms | 1.49 ms | 1.54 ms |    667.7/s |
+| CPU    | CPUExecutionProvider    | 0.18 ms | 0.18 ms | 0.19 ms |   5429.8/s |
++-----------------------------------------------------------------------------+
+```
+
+### CUDA EP: investigated, not pursued
+
+`onnxruntime-gpu` (the `CUDAExecutionProvider`) would be a second real
+GPU path alongside DirectML on this machine's RTX 4070. Didn't pursue
+it: the CUDA Toolkit and cuDNN aren't installed here (only the NVIDIA
+display driver is -- no `cudart64_12.dll` on `PATH`, no `CUDA_PATH`
+set), and onnxruntime only lists a provider in
+`get_available_providers()` once it can actually load its runtime
+libraries. Installing the full CUDA Toolkit just to exercise a second
+GPU backend is a multi-GB, separate undertaking that doesn't add
+NPU/GPU coverage DirectML doesn't already provide here -- not worth it
+for this machine. A machine with CUDA already set up for other work
+would likely get `CUDAExecutionProvider` for free from `onnxruntime-gpu`,
+since it's one of `_PROVIDER_PRIORITY`'s candidates already.
 
 `devices` output on a Ryzen AI 9 HX 370 with `onnxruntime-directml` installed:
 

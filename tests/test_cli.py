@@ -252,3 +252,85 @@ class TestRunCommand:
     def test_help_documents_default_device(self) -> None:
         result = invoke("run", "--help")
         assert "npu" in result.output
+
+
+class TestCompareCommand:
+    def test_requires_the_model_option(self) -> None:
+        result = invoke("compare")
+        assert result.exit_code != 0
+        assert "--model" in result.output
+
+    def test_shows_a_row_per_device_type(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("npu_bench.cli._resolve_model", lambda model: "resolved.onnx")
+        monkeypatch.setattr(
+            "npu_bench.cli.compare_devices",
+            lambda *a, **k: {
+                "npu": BenchmarkError("VitisAIExecutionProvider: not installed"),
+                "gpu": BenchmarkResult(
+                    model="resolved.onnx",
+                    device="gpu",
+                    provider="DmlExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(5.0, 6.0),
+                ),
+                "cpu": BenchmarkResult(
+                    model="resolved.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(1.0, 2.0),
+                ),
+            },
+        )
+
+        result = invoke("compare", "--model", "bert-tiny")
+
+        assert result.exit_code == 0
+        assert "NPU" in result.output
+        assert "not installed" in result.output
+        assert "DmlExecutionProvider" in result.output
+        assert "CPUExecutionProvider" in result.output
+
+    def test_help_text(self) -> None:
+        result = invoke("compare", "--help")
+        assert result.exit_code == 0
+        assert "--model" in result.output
+        assert "NPU" in result.output
+
+    def test_truncates_a_multiline_error_to_its_first_line(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("npu_bench.cli._resolve_model", lambda model: "resolved.onnx")
+        multiline_error = BenchmarkError(
+            "No execution provider for 'npu' actually activated. Tried:\n"
+            "  - DmlExecutionProvider: some very long multi-line explanation\n"
+            "    that would otherwise wreck the table layout"
+        )
+        monkeypatch.setattr(
+            "npu_bench.cli.compare_devices",
+            lambda *a, **k: {
+                "npu": multiline_error,
+                "gpu": BenchmarkResult(
+                    model="resolved.onnx",
+                    device="gpu",
+                    provider="DmlExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(5.0,),
+                ),
+                "cpu": BenchmarkResult(
+                    model="resolved.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(1.0,),
+                ),
+            },
+        )
+
+        result = invoke("compare", "--model", "bert-tiny")
+
+        # rich wraps long cell text to the column width, so check for
+        # a short fragment guaranteed not to be split by that wrap
+        # rather than the whole first line verbatim.
+        assert "Tried:" in result.output
+        assert "wreck the table layout" not in result.output

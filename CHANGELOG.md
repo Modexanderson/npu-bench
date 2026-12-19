@@ -28,3 +28,11 @@
   "Windows ML" distribution model requires the calling process to have
   MSIX package identity, which an unpackaged CLI doesn't have --
   documented in the README rather than worked around.
+- `npu-bench compare`: benchmarks a model on NPU, GPU, and CPU side by
+  side in one table. A device that fails shows its error in the table
+  rather than aborting the whole comparison. Investigated
+  `CUDAExecutionProvider` (`onnxruntime-gpu`) as a second GPU path on
+  this machine's RTX 4070: not pursued, since the CUDA Toolkit/cuDNN
+  aren't installed here (only the display driver), and setting that up
+  is a multi-GB undertaking that wouldn't add device coverage DirectML
+  doesn't already provide on this machine.

@@ -11,7 +11,7 @@ from rich.table import Table
 from npu_bench import __version__
 from npu_bench.devices import detect_devices
 from npu_bench.models import MODEL_ZOO, ModelZooError, get_model, list_models
-from npu_bench.runner import BenchmarkError, run_benchmark
+from npu_bench.runner import BenchmarkError, compare_devices, run_benchmark
 
 
 @click.group(no_args_is_help=True)
@@ -129,5 +129,58 @@ def run(model: str, device: str, warmup: int, iterations: int) -> None:
     table.add_row("p99 latency", f"{result.p99_ms:.2f} ms")
     table.add_row("Min / Max", f"{result.min_ms:.2f} / {result.max_ms:.2f} ms")
     table.add_row("Throughput", f"{result.throughput_ips:.1f} inferences/sec")
+
+    Console().print(table)
+
+
+@main.command()
+@click.option(
+    "--model",
+    required=True,
+    help="Path to an ONNX model, or a name from the built-in model zoo.",
+)
+@click.option("--warmup", default=5, show_default=True, help="Untimed warmup runs.")
+@click.option("--iterations", default=20, show_default=True, help="Timed runs to measure.")
+def compare(model: str, warmup: int, iterations: int) -> None:
+    """Benchmark MODEL on NPU, GPU, and CPU side by side.
+
+    A device that doesn't have a working execution provider shows its
+    failure reason in the table rather than stopping the comparison --
+    most machines don't have a working NPU path today (see the
+    README), and that shouldn't block comparing GPU against CPU.
+    """
+    model_path = _resolve_model(model)
+
+    try:
+        results = compare_devices(model_path, warmup=warmup, iterations=iterations)
+    except ModelZooError as error:
+        raise click.ClickException(str(error)) from error
+
+    table = Table(title=f"npu-bench: {model} -- NPU vs GPU vs CPU")
+    table.add_column("Device", style="bold")
+    table.add_column("Provider")
+    table.add_column("Mean", justify="right")
+    table.add_column("p50", justify="right")
+    table.add_column("p95", justify="right")
+    table.add_column("Throughput", justify="right")
+
+    for device_type in ("npu", "gpu", "cpu"):
+        result = results[device_type]
+        if isinstance(result, BenchmarkError):
+            # Only the first line -- the full multi-candidate failure
+            # message (every provider tried, and why each one failed)
+            # is several lines long and wrecks the table layout here.
+            # `npu-bench run --device X` shows the complete message.
+            summary = str(result).splitlines()[0]
+            table.add_row(device_type.upper(), f"[red]{summary}[/red]", "-", "-", "-", "-")
+        else:
+            table.add_row(
+                device_type.upper(),
+                result.provider,
+                f"{result.mean_ms:.2f} ms",
+                f"{result.p50_ms:.2f} ms",
+                f"{result.p95_ms:.2f} ms",
+                f"{result.throughput_ips:.1f}/s",
+            )
 
     Console().print(table)

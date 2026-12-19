@@ -14,6 +14,7 @@ from npu_bench.runner import (
     BenchmarkError,
     BenchmarkResult,
     _default_create_session,
+    compare_devices,
     generate_dummy_inputs,
     run_benchmark,
 )
@@ -345,3 +346,89 @@ class TestRunBenchmark:
         run_benchmark("model.onnx", "cpu", warmup=0, iterations=1, create_session=create)
 
         assert calls[0] == ("model.onnx", "CPUExecutionProvider", "cpu")
+
+
+class TestCompareDevices:
+    def _devices(self) -> list[Device]:
+        return [
+            Device(name="Test NPU", device_type="npu", providers=("DmlExecutionProvider",)),
+            Device(name="Test GPU", device_type="gpu", providers=("DmlExecutionProvider",)),
+            Device(name="Test CPU", device_type="cpu", providers=("CPUExecutionProvider",)),
+        ]
+
+    def test_returns_one_entry_per_requested_device_type(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+
+        def create(model_path: str, provider: str, device_type: str):
+            return session
+
+        results = compare_devices(
+            "model.onnx",
+            ("npu", "gpu", "cpu"),
+            warmup=0,
+            iterations=1,
+            devices=self._devices(),
+            create_session=create,
+        )
+
+        assert set(results) == {"npu", "gpu", "cpu"}
+
+    def test_a_failing_device_does_not_stop_the_others_from_being_benchmarked(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+
+        def create(model_path: str, provider: str, device_type: str):
+            if device_type == "npu":
+                raise BenchmarkError("NPU provider didn't activate")
+            return session
+
+        results = compare_devices(
+            "model.onnx",
+            ("npu", "gpu", "cpu"),
+            warmup=0,
+            iterations=1,
+            devices=self._devices(),
+            create_session=create,
+        )
+
+        assert isinstance(results["npu"], BenchmarkError)
+        assert isinstance(results["gpu"], BenchmarkResult)
+        assert isinstance(results["cpu"], BenchmarkResult)
+
+    def test_detects_devices_only_once_for_every_device_type(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        detect_calls = []
+
+        def fake_detect_devices():
+            detect_calls.append(1)
+            return self._devices()
+
+        monkeypatch.setattr("npu_bench.devices.detect_devices", fake_detect_devices)
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+
+        def create(model_path: str, provider: str, device_type: str):
+            return session
+
+        compare_devices(
+            "model.onnx", ("npu", "gpu", "cpu"), warmup=0, iterations=1, create_session=create
+        )
+
+        assert len(detect_calls) == 1
+
+    def test_each_result_carries_its_own_device_type(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+
+        def create(model_path: str, provider: str, device_type: str):
+            return session
+
+        results = compare_devices(
+            "model.onnx",
+            ("gpu", "cpu"),
+            warmup=0,
+            iterations=1,
+            devices=self._devices(),
+            create_session=create,
+        )
+
+        assert results["gpu"].device == "gpu"
+        assert results["cpu"].device == "cpu"

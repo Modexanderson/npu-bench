@@ -290,3 +290,48 @@ def run_benchmark(
         warmup_runs=warmup,
         latencies_ms=tuple(latencies_ms),
     )
+
+
+def compare_devices(
+    model_path: str | Path,
+    device_types: tuple[str, ...] = ("npu", "gpu", "cpu"),
+    *,
+    warmup: int = 5,
+    iterations: int = 20,
+    devices: list | None = None,
+    create_session: Callable[[str, str, str], InferenceSession] = _default_create_session,
+    generate_inputs: Callable[[InferenceSession], dict[str, Any]] = generate_dummy_inputs,
+) -> dict[str, BenchmarkResult | BenchmarkError]:
+    """Benchmarks `model_path` on every device type in `device_types`,
+    returning a result (or, for a device that doesn't work, the
+    BenchmarkError explaining why) for each -- never raises itself.
+
+    One device type failing (most machines won't have a working NPU
+    path today -- see Day 5) shouldn't stop the others from being
+    compared, so a bad outcome is a value in the returned dict, not an
+    exception that aborts the whole comparison.
+
+    Detects devices once and reuses that list across every device
+    type, rather than letting each run_benchmark call shell out to
+    PowerShell again.
+    """
+    if devices is None:
+        from npu_bench.devices import detect_devices
+
+        devices = detect_devices()
+
+    results: dict[str, BenchmarkResult | BenchmarkError] = {}
+    for device_type in device_types:
+        try:
+            results[device_type] = run_benchmark(
+                model_path,
+                device_type,
+                warmup=warmup,
+                iterations=iterations,
+                devices=devices,
+                create_session=create_session,
+                generate_inputs=generate_inputs,
+            )
+        except BenchmarkError as error:
+            results[device_type] = error
+    return results
