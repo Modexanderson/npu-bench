@@ -67,6 +67,45 @@ machine's hardware rather than trusting documentation:
   setup -- reaching this machine's actual NPU will need the Vitis AI
   execution provider instead (Day 5).
 
+### Day 5: the Vitis AI EP, Windows ML, and why NPU still doesn't work by default
+
+The obvious next step -- install AMD's Ryzen AI SDK and use
+`VitisAIExecutionProvider` directly -- ran into a genuinely moving
+target. As of December 2026, AMD and Microsoft are mid-transition from
+the old model (a separately-distributed `onnxruntime_vitisai` wheel
+that plain Python scripts could use directly) to **Windows ML**, which
+distributes execution providers as Windows-managed components via
+`Microsoft.Windows.AI.MachineLearning.ExecutionProviderCatalog` and
+`pip install onnxruntime-windowsml`. This machine already has the
+Vitis AI EP installed at the OS level (`Get-AppxPackage` shows
+`WindowsWorkload.EP.AMD.VitisAI.1.8`), so the catalog approach was
+worth trying.
+
+It doesn't work from this CLI, and the reason is specific enough to be
+worth recording: `ExecutionProviderCatalog.get_default()` raises
+`OSError: [WinError -2147009196] The process has no package identity`.
+Windows ML's catalog API requires the calling process to have MSIX
+package identity -- a sparse package registration or a full MSIX
+install -- which a plain `python.exe` run from a virtualenv doesn't
+have. This isn't an npu-bench bug or a missing pip install; it's
+Microsoft's packaging model for this specific API, and giving an
+unpackaged CLI tool package identity is real, separate work (signing
+and registering a sparse MSIX package) disproportionate to what Day 5
+could reasonably take on.
+
+Given that, `npu-bench` auto-selects the best *actually-working*
+provider for a requested device type rather than assuming one SDK is
+present: `runner.py` tries candidates in priority order (a
+vendor-specific EP like `VitisAIExecutionProvider`, `CUDAExecutionProvider`,
+or `ROCMExecutionProvider` first, DirectML second, CPU last),
+verifying each one the same way Day 4 established -- actually
+activating, not just accepted without complaint -- and falling
+through to the next candidate rather than giving up after the first
+failure. On a machine with a working Vitis AI EP install (the classic
+wheel-based one, not Windows ML), this means `--device npu` would just
+work; on this machine, every NPU candidate currently fails to
+activate, and the error says exactly which ones were tried and why.
+
 ## Installation
 
 `onnxruntime` and `onnxruntime-directml` both provide the same

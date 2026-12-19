@@ -20,3 +20,11 @@
   clear error rather than silently benchmarking the CPU instead. See
   the README's "Why ONNX Runtime + DirectML" section. `--device gpu`
   and `--device cpu` both work end-to-end today.
+- Provider auto-selection: when more than one execution provider could
+  target a device, `npu-bench run` tries them in priority order
+  (vendor NPU/GPU EP first, DirectML second, CPU last), verifying each
+  one actually activates and falling through to the next on failure.
+  Investigated the Vitis AI EP as an NPU path (Day 5): the current
+  "Windows ML" distribution model requires the calling process to have
+  MSIX package identity, which an unpackaged CLI doesn't have --
+  documented in the README rather than worked around.

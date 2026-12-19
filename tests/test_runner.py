@@ -204,7 +204,7 @@ class TestRunBenchmark:
                 devices=[Device(name="Test NPU", device_type="npu", providers=())],
             )
 
-    def test_uses_the_first_available_provider(self) -> None:
+    def test_uses_the_only_available_provider(self) -> None:
         session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
         create, calls = self._fake_create_session(session)
 
@@ -213,11 +213,72 @@ class TestRunBenchmark:
             "npu",
             warmup=0,
             iterations=1,
-            devices=[self._npu_device(providers=("DmlExecutionProvider", "CPUExecutionProvider"))],
+            devices=[self._npu_device(providers=("DmlExecutionProvider",))],
             create_session=create,
         )
 
         assert calls[0] == ("model.onnx", "DmlExecutionProvider", "npu")
+
+    def test_prefers_a_vendor_npu_provider_over_directml(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+        create, calls = self._fake_create_session(session)
+
+        run_benchmark(
+            "model.onnx",
+            "npu",
+            warmup=0,
+            iterations=1,
+            # Listed DirectML-first deliberately -- priority ordering,
+            # not tuple order, should decide which gets tried first.
+            devices=[
+                self._npu_device(providers=("DmlExecutionProvider", "VitisAIExecutionProvider"))
+            ],
+            create_session=create,
+        )
+
+        assert calls[0] == ("model.onnx", "VitisAIExecutionProvider", "npu")
+
+    def test_falls_through_to_the_next_candidate_when_the_first_fails_to_activate(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+        calls = []
+
+        def create(model_path: str, provider: str, device_type: str):
+            calls.append((model_path, provider, device_type))
+            if provider == "VitisAIExecutionProvider":
+                raise BenchmarkError("VitisAIExecutionProvider: not actually installed")
+            return session
+
+        result = run_benchmark(
+            "model.onnx",
+            "npu",
+            warmup=0,
+            iterations=1,
+            devices=[
+                self._npu_device(providers=("VitisAIExecutionProvider", "DmlExecutionProvider"))
+            ],
+            create_session=create,
+        )
+
+        assert [c[1] for c in calls] == ["VitisAIExecutionProvider", "DmlExecutionProvider"]
+        assert result.provider == "DmlExecutionProvider"
+
+    def test_raises_with_every_attempted_provider_listed_when_all_candidates_fail(self) -> None:
+        def always_fails(model_path: str, provider: str, device_type: str):
+            raise BenchmarkError(f"{provider}: no device found")
+
+        with pytest.raises(BenchmarkError) as excinfo:
+            run_benchmark(
+                "model.onnx",
+                "npu",
+                devices=[
+                    self._npu_device(providers=("VitisAIExecutionProvider", "DmlExecutionProvider"))
+                ],
+                create_session=always_fails,
+            )
+
+        message = str(excinfo.value)
+        assert "VitisAIExecutionProvider" in message
+        assert "DmlExecutionProvider" in message
 
     def test_warmup_runs_are_not_included_in_latencies(self) -> None:
         session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])

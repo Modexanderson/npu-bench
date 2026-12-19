@@ -9,6 +9,16 @@ session's own declared input shapes and dtypes (`session.get_inputs()`)
 and substituting a concrete size for any dynamic/symbolic dimension.
 This works for MobileNet's single image tensor, BERT's three int64
 tensors, or anything else with the same handful of lines.
+
+When a device type has more than one candidate execution provider
+(see _PROVIDER_PRIORITY), each is tried in preference order and
+verified the same way Day 4 established -- actually activating, not
+just accepted without complaint -- falling through to the next
+candidate on failure rather than giving up after the first one. This
+is deliberately scoped to candidates *for the same requested device
+type*: a failed NPU run reports NPU execution providers that didn't
+work, it never silently substitutes a GPU or CPU result for a
+benchmark the caller asked to run on NPU.
 """
 
 from __future__ import annotations
@@ -149,6 +159,25 @@ class BenchmarkResult:
         return 1000.0 / self.mean_ms if self.mean_ms > 0 else 0.0
 
 
+#: Preference order when more than one execution provider can target
+#: the same device type. Lower sorts first. Vendor-specific NPU/GPU
+#: EPs (when actually installed) are preferred over DirectML, since
+#: DirectML's device_filter for 'npu'/'any' is not supported by the
+#: standard onnxruntime-directml PyPI build as of 1.24.4 -- verified
+#: on real hardware, see _default_create_session's doc comment.
+_PROVIDER_PRIORITY = {
+    "VitisAIExecutionProvider": 0,
+    "CUDAExecutionProvider": 0,
+    "ROCMExecutionProvider": 0,
+    "DmlExecutionProvider": 1,
+    "CPUExecutionProvider": 2,
+}
+
+
+def _ordered_candidates(providers: tuple[str, ...]) -> list[str]:
+    return sorted(providers, key=lambda p: _PROVIDER_PRIORITY.get(p, 1))
+
+
 def _default_create_session(model_path: str, provider: str, device_type: str) -> InferenceSession:
     import onnxruntime as ort
 
@@ -224,9 +253,24 @@ def run_benchmark(
             f"A {device_type} device was detected, but no matching ONNX Runtime "
             "execution provider is installed for it."
         )
-    provider = providers[0]
 
-    session = create_session(str(model_path), provider, device_type)
+    session: InferenceSession | None = None
+    provider: str | None = None
+    failures: list[str] = []
+    for candidate in _ordered_candidates(providers):
+        try:
+            session = create_session(str(model_path), candidate, device_type)
+            provider = candidate
+            break
+        except BenchmarkError as error:
+            failures.append(f"{candidate}: {error}")
+
+    if session is None or provider is None:
+        tried = "\n".join(f"  - {failure}" for failure in failures)
+        raise BenchmarkError(
+            f"No execution provider for {device_type!r} actually activated. Tried:\n{tried}"
+        )
+
     inputs = generate_inputs(session)
 
     for _ in range(warmup):
