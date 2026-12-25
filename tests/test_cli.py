@@ -54,6 +54,10 @@ class TestMainGroup:
         result = invoke("--help")
         assert "models" in result.output
 
+    def test_help_lists_sweep_command(self) -> None:
+        result = invoke("--help")
+        assert "sweep" in result.output
+
 
 class TestDevicesCommand:
     def test_help_text(self) -> None:
@@ -334,3 +338,136 @@ class TestCompareCommand:
         # rather than the whole first line verbatim.
         assert "Tried:" in result.output
         assert "wreck the table layout" not in result.output
+
+
+class TestSweepCommand:
+    def _mock_sweep(self, monkeypatch: pytest.MonkeyPatch, results: list[BenchmarkResult]) -> list:
+        monkeypatch.setattr("npu_bench.cli._resolve_model", lambda model: "resolved.onnx")
+        calls = []
+        monkeypatch.setattr(
+            "npu_bench.cli.sweep_batch_sizes",
+            lambda *a, **k: (calls.append((a, k)), results)[1],
+        )
+        return calls
+
+    def test_requires_the_model_option(self) -> None:
+        result = invoke("sweep")
+        assert result.exit_code != 0
+        assert "--model" in result.output
+
+    def test_help_text(self) -> None:
+        result = invoke("sweep", "--help")
+        assert result.exit_code == 0
+        assert "--model" in result.output
+        assert "--batch-sizes" in result.output
+
+    def test_shows_a_row_per_result(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._mock_sweep(
+            monkeypatch,
+            [
+                BenchmarkResult(
+                    model="resolved.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(10.0,),
+                    batch_size=1,
+                ),
+                BenchmarkResult(
+                    model="resolved.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(15.0,),
+                    batch_size=4,
+                ),
+            ],
+        )
+
+        result = invoke("sweep", "--model", "bert-tiny")
+
+        assert result.exit_code == 0
+        assert "1" in result.output
+        assert "4" in result.output
+
+    def test_marks_the_highest_throughput_batch_size_as_best(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._mock_sweep(
+            monkeypatch,
+            [
+                # batch=1 at 10ms -> 100/s; batch=4 at 15ms -> 266.7/s
+                # (higher throughput despite higher latency) -- the
+                # winner should be picked by throughput, not latency.
+                BenchmarkResult(
+                    model="resolved.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(10.0,),
+                    batch_size=1,
+                ),
+                BenchmarkResult(
+                    model="resolved.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(15.0,),
+                    batch_size=4,
+                ),
+            ],
+        )
+
+        result = invoke("sweep", "--model", "bert-tiny")
+
+        lines = result.output.splitlines()
+        best_line = next(line for line in lines if "best" in line)
+        assert "266.7" in best_line
+
+    def test_parses_comma_separated_batch_sizes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = self._mock_sweep(
+            monkeypatch,
+            [
+                BenchmarkResult(
+                    model="resolved.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(1.0,),
+                    batch_size=1,
+                )
+            ],
+        )
+
+        invoke("sweep", "--model", "bert-tiny", "--batch-sizes", "1,3,9")
+
+        args, kwargs = calls[0]
+        assert args[2] == (1, 3, 9)
+
+    def test_rejects_a_non_integer_batch_size(self) -> None:
+        result = invoke("sweep", "--model", "bert-tiny", "--batch-sizes", "1,x,3")
+        assert result.exit_code != 0
+
+    def test_rejects_a_batch_size_below_one(self) -> None:
+        result = invoke("sweep", "--model", "bert-tiny", "--batch-sizes", "0,2")
+        assert result.exit_code != 0
+
+    def test_defaults_device_to_cpu(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = self._mock_sweep(
+            monkeypatch,
+            [
+                BenchmarkResult(
+                    model="resolved.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(1.0,),
+                    batch_size=1,
+                )
+            ],
+        )
+
+        invoke("sweep", "--model", "bert-tiny")
+
+        args, kwargs = calls[0]
+        assert args[1] == "cpu"

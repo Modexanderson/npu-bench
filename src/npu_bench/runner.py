@@ -69,7 +69,18 @@ def _concrete_dim(dim: object, default: int = 1) -> int:
     return dim if isinstance(dim, int) and dim > 0 else default
 
 
-def generate_dummy_inputs(session: InferenceSession) -> dict[str, np.ndarray]:
+def _is_dynamic_dim(dim: object) -> bool:
+    """True for a symbolic/non-positive axis -- the same test
+    _concrete_dim uses to decide whether to substitute a size,
+    exposed separately so generate_dummy_inputs can tell "this model's
+    batch axis is genuinely dynamic" from "it's fixed, leave it
+    alone"."""
+    return not (isinstance(dim, int) and dim > 0)
+
+
+def generate_dummy_inputs(
+    session: InferenceSession, *, batch_size: int = 1
+) -> dict[str, np.ndarray]:
     """Builds a random input feed matching `session`'s declared input
     shapes and dtypes. Good enough for timing (garbage-in latency is
     the same as real-input latency for almost every op ONNX Runtime
@@ -85,10 +96,20 @@ def generate_dummy_inputs(session: InferenceSession) -> dict[str, np.ndarray]:
     real embedding table (nothing meaningful has fewer than 2 rows)
     and costs nothing extra: a Gather op's latency doesn't depend on
     which valid index it looks up.
+
+    `batch_size` overrides axis 0 of every input -- but only when that
+    axis is actually dynamic in the model (verified on the real
+    mobilenetv2/bert-tiny zoo entries: both declare axis 0 as the
+    symbolic name "batch_size", not a fixed int). A model that baked
+    in a fixed batch dimension keeps its own value instead of being
+    forced to a size it was never exported to accept.
     """
     feed: dict[str, np.ndarray] = {}
     for node in session.get_inputs():
-        shape = tuple(_concrete_dim(dim) for dim in node.shape)
+        dims = list(node.shape)
+        if dims and _is_dynamic_dim(dims[0]):
+            dims[0] = batch_size
+        shape = tuple(_concrete_dim(dim) for dim in dims)
         dtype = _ONNX_DTYPE_TO_NUMPY.get(node.type, np.float32)
 
         if dtype == np.bool_ or np.issubdtype(dtype, np.integer):
@@ -161,6 +182,12 @@ class BenchmarkResult:
     #: there's no equivalent cross-vendor power API at this level for
     #: AMD/Intel GPUs or any NPU as of this writing.
     power_draw_w: float | None = None
+    #: Batch size each timed run's input feed was built with. Default
+    #: 1 keeps existing callers' meaning unchanged -- throughput_ips
+    #: scales by this, so a batch-of-8 run at the same per-call
+    #: latency as a batch-of-1 run reports 8x the throughput, which is
+    #: the actual point of sweeping batch sizes (see sweep_batch_sizes).
+    batch_size: int = 1
 
     @property
     def timed_runs(self) -> int:
@@ -206,10 +233,12 @@ class BenchmarkResult:
 
     @property
     def throughput_ips(self) -> float:
-        """Inferences per second, derived from mean latency (this is a
-        single-stream, non-batched, non-concurrent measurement -- not
-        a saturation/max-throughput figure)."""
-        return 1000.0 / self.mean_ms if self.mean_ms > 0 else 0.0
+        """Inferences per second: batch_size inferences complete every
+        mean_ms, so a batch-of-8 run finishing in the same time as a
+        batch-of-1 run reports 8x the throughput. Still a single-
+        stream, non-concurrent measurement -- not a saturation/max-
+        throughput figure across concurrent requests."""
+        return (self.batch_size * 1000.0 / self.mean_ms) if self.mean_ms > 0 else 0.0
 
 
 #: Preference order when more than one execution provider can target
@@ -248,9 +277,7 @@ def _default_create_session(model_path: str, provider: str, device_type: str) ->
     else:
         provider_spec = provider
 
-    session = ort.InferenceSession(
-        model_path, sess_options=sess_options, providers=[provider_spec]
-    )
+    session = ort.InferenceSession(model_path, sess_options=sess_options, providers=[provider_spec])
 
     # ONNX Runtime doesn't raise when a requested provider can't be
     # used -- it logs a warning to stderr and silently falls back
@@ -278,9 +305,10 @@ def run_benchmark(
     *,
     warmup: int = 5,
     iterations: int = 20,
+    batch_size: int = 1,
     devices: list | None = None,
     create_session: Callable[[str, str, str], InferenceSession] = _default_create_session,
-    generate_inputs: Callable[[InferenceSession], dict[str, Any]] = generate_dummy_inputs,
+    generate_inputs: Callable[[InferenceSession], dict[str, Any]] | None = None,
     measure_memory: Callable[[], float | None] = measure_process_memory_mb,
     measure_power: Callable[[], float | None] = measure_nvidia_gpu_power_w,
 ) -> BenchmarkResult:
@@ -294,7 +322,14 @@ def run_benchmark(
     are fully testable without onnxruntime or a real model file.
     `measure_power` is only called for a GPU benchmark -- power draw
     of "the GPU" isn't a meaningful question for a CPU or NPU run.
+
+    `generate_inputs`, when not overridden, defaults to
+    `generate_dummy_inputs` called with `batch_size` -- kept as a
+    1-argument callable (taking just the session) rather than folding
+    batch_size into its own signature, so existing callers that inject
+    a custom 1-argument generator don't need to change.
     """
+    build_inputs = generate_inputs or (lambda s: generate_dummy_inputs(s, batch_size=batch_size))
     if devices is None:
         from npu_bench.devices import detect_devices
 
@@ -328,7 +363,7 @@ def run_benchmark(
             f"No execution provider for {device_type!r} actually activated. Tried:\n{tried}"
         )
 
-    inputs = generate_inputs(session)
+    inputs = build_inputs(session)
 
     for _ in range(warmup):
         session.run(None, inputs)
@@ -347,6 +382,7 @@ def run_benchmark(
         latencies_ms=tuple(latencies_ms),
         peak_memory_mb=measure_memory(),
         power_draw_w=measure_power() if device_type == "gpu" else None,
+        batch_size=batch_size,
     )
 
 
@@ -397,3 +433,59 @@ def compare_devices(
         except BenchmarkError as error:
             results[device_type] = error
     return results
+
+
+def sweep_batch_sizes(
+    model_path: str | Path,
+    device_type: str,
+    batch_sizes: tuple[int, ...] = (1, 2, 4, 8, 16, 32),
+    *,
+    warmup: int = 5,
+    iterations: int = 20,
+    devices: list | None = None,
+    create_session: Callable[[str, str, str], InferenceSession] = _default_create_session,
+    generate_inputs: Callable[[InferenceSession], dict[str, Any]] | None = None,
+    measure_memory: Callable[[], float | None] = measure_process_memory_mb,
+    measure_power: Callable[[], float | None] = measure_nvidia_gpu_power_w,
+) -> list[BenchmarkResult]:
+    """Benchmarks `model_path` on `device_type` at each size in
+    `batch_sizes`, so the caller can find the batch size with the best
+    throughput for this model/device pair rather than guessing at one.
+
+    Larger batches typically raise per-call latency but improve
+    throughput, up to some point where the device saturates and
+    throughput plateaus or regresses -- which batch size that point
+    falls at isn't knowable without measuring it per model/device.
+
+    Unlike compare_devices, a batch size that fails to run propagates
+    as a BenchmarkError and aborts the whole sweep rather than being
+    recorded per-entry and skipped. The two failure modes aren't
+    equivalent: compare_devices tolerates a device that's *expected*
+    to often not work (most machines don't have a working NPU path
+    today, see Day 5), where silently reporting the working devices is
+    still useful. A batch size failing here means something is
+    actually wrong (see generate_dummy_inputs' note on fixed batch
+    dimensions) -- silently dropping it from a sweep meant to find the
+    *best* size risks reporting a worse size as the winner without
+    any indication a better candidate was silently skipped.
+    """
+    if devices is None:
+        from npu_bench.devices import detect_devices
+
+        devices = detect_devices()
+
+    return [
+        run_benchmark(
+            model_path,
+            device_type,
+            warmup=warmup,
+            iterations=iterations,
+            batch_size=batch_size,
+            devices=devices,
+            create_session=create_session,
+            generate_inputs=generate_inputs,
+            measure_memory=measure_memory,
+            measure_power=measure_power,
+        )
+        for batch_size in batch_sizes
+    ]

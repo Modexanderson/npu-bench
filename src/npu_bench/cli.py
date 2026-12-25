@@ -11,7 +11,7 @@ from rich.table import Table
 from npu_bench import __version__
 from npu_bench.devices import detect_devices
 from npu_bench.models import MODEL_ZOO, ModelZooError, get_model, list_models
-from npu_bench.runner import BenchmarkError, compare_devices, run_benchmark
+from npu_bench.runner import BenchmarkError, compare_devices, run_benchmark, sweep_batch_sizes
 
 
 @click.group(no_args_is_help=True)
@@ -201,3 +201,78 @@ def compare(model: str, warmup: int, iterations: int) -> None:
     # "DmlExe…"/"CPUExe…"). A fixed, wider console avoids that without
     # depending on the real terminal's width.
     Console(width=120).print(table)
+
+
+def _parse_batch_sizes(value: str) -> tuple[int, ...]:
+    try:
+        sizes = tuple(int(part.strip()) for part in value.split(","))
+    except ValueError as error:
+        raise click.BadParameter(f"expected comma-separated integers, got {value!r}") from error
+    if any(size < 1 for size in sizes):
+        raise click.BadParameter("batch sizes must be >= 1")
+    return sizes
+
+
+@main.command()
+@click.option(
+    "--model",
+    required=True,
+    help="Path to an ONNX model, or a name from the built-in model zoo.",
+)
+@click.option(
+    "--device",
+    type=click.Choice(["npu", "gpu", "cpu"]),
+    default="cpu",
+    show_default=True,
+    help="Device to sweep.",
+)
+@click.option(
+    "--batch-sizes",
+    default="1,2,4,8,16,32",
+    show_default=True,
+    callback=lambda ctx, param, value: _parse_batch_sizes(value),
+    help="Comma-separated batch sizes to try.",
+)
+@click.option("--warmup", default=5, show_default=True, help="Untimed warmup runs per batch size.")
+@click.option("--iterations", default=20, show_default=True, help="Timed runs per batch size.")
+def sweep(
+    model: str, device: str, batch_sizes: tuple[int, ...], warmup: int, iterations: int
+) -> None:
+    """Benchmark MODEL at several batch sizes and find the best throughput.
+
+    A model whose exported batch dimension is fixed rather than
+    dynamic will fail every batch size it wasn't exported to accept --
+    see generate_dummy_inputs' doc comment. That failure aborts the
+    sweep instead of being silently skipped, unlike `compare`'s
+    per-device tolerance: a worse batch size winning because a better
+    one quietly failed would defeat the point of sweeping at all.
+    """
+    model_path = _resolve_model(model)
+
+    try:
+        results = sweep_batch_sizes(
+            model_path, device, batch_sizes, warmup=warmup, iterations=iterations
+        )
+    except (BenchmarkError, ModelZooError) as error:
+        raise click.ClickException(str(error)) from error
+
+    best = max(results, key=lambda r: r.throughput_ips)
+
+    table = Table(title=f"npu-bench: {model} on {device.upper()} -- batch size sweep")
+    table.add_column("Batch", justify="right", style="bold")
+    table.add_column("Mean latency", justify="right")
+    table.add_column("Throughput", justify="right")
+
+    for result in results:
+        is_best = result.batch_size == best.batch_size
+        # Plain ASCII, not an arrow glyph -- found by actually running
+        # this: a Unicode arrow crashes with UnicodeEncodeError on a
+        # legacy Windows console using the cp1252 codec.
+        marker = " [green](best)[/green]" if is_best else ""
+        table.add_row(
+            str(result.batch_size),
+            f"{result.mean_ms:.2f} ms",
+            f"{result.throughput_ips:.1f}/s{marker}",
+        )
+
+    Console().print(table)

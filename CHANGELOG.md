@@ -44,3 +44,18 @@
   two more columns truncated provider names to unreadable fragments
   like "DmlExe…" at rich's default console width, so `compare`'s table
   now renders at a fixed, wider width instead.
+- `npu-bench sweep`: benchmarks a model at several batch sizes
+  (default 1,2,4,8,16,32) and marks the one with the best throughput.
+  `generate_dummy_inputs` now overrides axis 0 with the requested
+  batch size, but only when that axis is genuinely dynamic in the
+  model (verified: mobilenetv2/bert-tiny both declare it as the
+  symbolic name "batch_size") -- a model with a fixed batch dimension
+  keeps its own value rather than being forced into a shape it was
+  never exported to accept. `throughput_ips` now scales by batch size,
+  since N inferences completing per call is the actual point of
+  batching. Unlike `compare`, a batch size that fails aborts the whole
+  sweep instead of being silently skipped -- the two failure modes
+  aren't equivalent (see runner.py). Found and fixed a real
+  UnicodeEncodeError by actually running this on a legacy Windows
+  console: a Unicode arrow marking the best batch size crashed under
+  the cp1252 codec, replaced with plain ASCII.

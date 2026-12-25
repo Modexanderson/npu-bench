@@ -19,6 +19,7 @@ from npu_bench.runner import (
     measure_nvidia_gpu_power_w,
     measure_process_memory_mb,
     run_benchmark,
+    sweep_batch_sizes,
 )
 
 
@@ -82,6 +83,38 @@ class TestGenerateDummyInputs:
         session = _FakeSession([_FakeNode("x", [1], "tensor(complex64)")])
         feed = generate_dummy_inputs(session)
         assert feed["x"].dtype == np.float32
+
+    def test_batch_size_overrides_a_dynamic_axis_0(self) -> None:
+        session = _FakeSession(
+            [_FakeNode("pixel_values", ["batch_size", 3, 224, 224], "tensor(float)")]
+        )
+        feed = generate_dummy_inputs(session, batch_size=8)
+        assert feed["pixel_values"].shape == (8, 3, 224, 224)
+
+    def test_batch_size_leaves_a_fixed_axis_0_alone(self) -> None:
+        # A model whose exported batch dimension is a literal int, not
+        # a symbolic name, wasn't built to accept a different one --
+        # forcing batch_size here would hand it a shape it never
+        # declared support for.
+        session = _FakeSession([_FakeNode("x", [1, 10], "tensor(float)")])
+        feed = generate_dummy_inputs(session, batch_size=8)
+        assert feed["x"].shape == (1, 10)
+
+    def test_batch_size_overrides_every_input_with_a_dynamic_axis_0(self) -> None:
+        session = _FakeSession(
+            [
+                _FakeNode("input_ids", ["batch_size", 8], "tensor(int64)"),
+                _FakeNode("attention_mask", ["batch_size", 8], "tensor(int64)"),
+            ]
+        )
+        feed = generate_dummy_inputs(session, batch_size=4)
+        assert feed["input_ids"].shape == (4, 8)
+        assert feed["attention_mask"].shape == (4, 8)
+
+    def test_default_batch_size_is_one(self) -> None:
+        session = _FakeSession([_FakeNode("x", ["batch_size", 10], "tensor(float)")])
+        feed = generate_dummy_inputs(session)
+        assert feed["x"].shape == (1, 10)
 
 
 class TestMeasureProcessMemoryMb:
@@ -164,6 +197,17 @@ class TestBenchmarkResult:
     def test_throughput_is_the_inverse_of_mean_latency(self) -> None:
         result = BenchmarkResult("m", "cpu", "CPUExecutionProvider", 0, (100.0, 100.0))
         assert result.throughput_ips == pytest.approx(10.0)
+
+    def test_default_batch_size_is_one(self) -> None:
+        result = BenchmarkResult("m", "cpu", "CPUExecutionProvider", 0, (100.0,))
+        assert result.batch_size == 1
+
+    def test_throughput_scales_with_batch_size(self) -> None:
+        result = BenchmarkResult(
+            "m", "cpu", "CPUExecutionProvider", 0, (100.0, 100.0), batch_size=8
+        )
+        # 8 inferences complete every 100ms -> 80/sec, not 10/sec.
+        assert result.throughput_ips == pytest.approx(80.0)
 
     def test_empty_latencies_do_not_crash(self) -> None:
         result = BenchmarkResult("m", "cpu", "CPUExecutionProvider", 0, ())
@@ -446,6 +490,59 @@ class TestRunBenchmark:
         assert power_calls == []
         assert result.power_draw_w is None
 
+    def test_default_batch_size_is_one(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+        create, _ = self._fake_create_session(session)
+
+        result = run_benchmark(
+            "model.onnx",
+            "cpu",
+            warmup=0,
+            iterations=1,
+            devices=[Device(name="CPU", device_type="cpu", providers=("CPUExecutionProvider",))],
+            create_session=create,
+        )
+
+        assert result.batch_size == 1
+
+    def test_batch_size_is_recorded_on_the_result_and_reaches_generate_dummy_inputs(self) -> None:
+        session = _FakeSession([_FakeNode("x", ["batch_size", 10], "tensor(float)")])
+        create, _ = self._fake_create_session(session)
+
+        result = run_benchmark(
+            "model.onnx",
+            "cpu",
+            warmup=0,
+            iterations=1,
+            batch_size=8,
+            devices=[Device(name="CPU", device_type="cpu", providers=("CPUExecutionProvider",))],
+            create_session=create,
+        )
+
+        assert result.batch_size == 8
+        assert session.run_calls[0]["x"].shape == (8, 10)
+
+    def test_an_injected_generate_inputs_still_works_without_a_batch_size_argument(self) -> None:
+        # The 1-argument generate_inputs contract predates batch_size
+        # and must keep working unchanged for existing callers that
+        # override it.
+        session = _FakeSession([])
+        create, _ = self._fake_create_session(session)
+        sentinel = {"custom": np.zeros(1)}
+
+        run_benchmark(
+            "model.onnx",
+            "cpu",
+            warmup=0,
+            iterations=1,
+            batch_size=8,
+            devices=[Device(name="CPU", device_type="cpu", providers=("CPUExecutionProvider",))],
+            create_session=create,
+            generate_inputs=lambda s: sentinel,
+        )
+
+        assert session.run_calls == [sentinel]
+
 
 class TestCompareDevices:
     def _devices(self) -> list[Device]:
@@ -531,3 +628,110 @@ class TestCompareDevices:
 
         assert results["gpu"].device == "gpu"
         assert results["cpu"].device == "cpu"
+
+
+class TestSweepBatchSizes:
+    def _device(self) -> Device:
+        return Device(name="Test CPU", device_type="cpu", providers=("CPUExecutionProvider",))
+
+    def test_returns_one_result_per_batch_size(self) -> None:
+        session = _FakeSession([_FakeNode("x", ["batch_size", 10], "tensor(float)")])
+
+        def create(model_path: str, provider: str, device_type: str):
+            return session
+
+        results = sweep_batch_sizes(
+            "model.onnx",
+            "cpu",
+            (1, 2, 4),
+            warmup=0,
+            iterations=1,
+            devices=[self._device()],
+            create_session=create,
+        )
+
+        assert [r.batch_size for r in results] == [1, 2, 4]
+
+    def test_each_result_reflects_its_own_batch_sizes_input_shape(self) -> None:
+        session = _FakeSession([_FakeNode("x", ["batch_size", 10], "tensor(float)")])
+        shapes_seen = []
+
+        def create(model_path: str, provider: str, device_type: str):
+            return session
+
+        orig_run = session.run
+
+        def recording_run(output_names, input_feed):
+            shapes_seen.append(input_feed["x"].shape)
+            return orig_run(output_names, input_feed)
+
+        session.run = recording_run
+
+        sweep_batch_sizes(
+            "model.onnx",
+            "cpu",
+            (1, 2, 4),
+            warmup=0,
+            iterations=1,
+            devices=[self._device()],
+            create_session=create,
+        )
+
+        # One shape per batch size (warmup=0, iterations=1 -- a single
+        # run() call per sweep entry).
+        assert shapes_seen == [(1, 10), (2, 10), (4, 10)]
+
+    def test_a_failing_batch_size_raises_and_aborts_the_sweep(self) -> None:
+        # Confirms sweep_batch_sizes doesn't catch/skip a failure the
+        # way compare_devices does for a bad device -- see the
+        # function's doc comment on why the two shouldn't behave the
+        # same way.
+        def always_fails(model_path: str, provider: str, device_type: str):
+            raise BenchmarkError(f"{provider}: no device found")
+
+        with pytest.raises(BenchmarkError):
+            sweep_batch_sizes(
+                "model.onnx",
+                "cpu",
+                (1, 2, 4),
+                devices=[self._device()],
+                create_session=always_fails,
+            )
+
+    def test_detects_devices_only_once_for_the_whole_sweep(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        detect_calls = []
+
+        def fake_detect_devices():
+            detect_calls.append(1)
+            return [self._device()]
+
+        monkeypatch.setattr("npu_bench.devices.detect_devices", fake_detect_devices)
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+
+        def create(model_path: str, provider: str, device_type: str):
+            return session
+
+        sweep_batch_sizes(
+            "model.onnx", "cpu", (1, 2, 4), warmup=0, iterations=1, create_session=create
+        )
+
+        assert len(detect_calls) == 1
+
+    def test_default_batch_sizes_cover_1_through_32(self) -> None:
+        session = _FakeSession([_FakeNode("x", ["batch_size", 10], "tensor(float)")])
+
+        def create(model_path: str, provider: str, device_type: str):
+            return session
+
+        results = sweep_batch_sizes(
+            "model.onnx",
+            "cpu",
+            warmup=0,
+            iterations=1,
+            devices=[self._device()],
+            create_session=create,
+        )
+
+        assert [r.batch_size for r in results] == [1, 2, 4, 8, 16, 32]

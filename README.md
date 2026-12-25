@@ -129,6 +129,7 @@ npu-bench models list           # list the built-in model zoo
 npu-bench models download NAME  # download and verify a model, caching it in ~/.npu-bench/models
 npu-bench run --model NAME --device cpu   # benchmark a zoo model or file path
 npu-bench compare --model NAME            # benchmark on NPU, GPU, and CPU side by side
+npu-bench sweep --model NAME --device cpu --batch-sizes 1,2,4,8,16,32  # find the best batch size
 ```
 
 The model zoo currently has four entries -- `mobilenetv2`, `resnet50`,
@@ -183,6 +184,39 @@ rather than whatever the terminal auto-detects -- found by actually
 running it: 8 columns of provider names and metrics truncated
 `DmlExecutionProvider`/`CPUExecutionProvider` to unreadable fragments
 like `DmlExe…` at rich's narrower default widths.
+
+`sweep` finds the batch size with the best throughput for a given
+model/device pair -- larger batches typically raise per-call latency
+but improve throughput, up to the point where the device saturates:
+
+```
+ npu-bench: bert-tiny on CPU -- batch size
+                   sweep
++-----------------------------------------+
+| Batch | Mean latency |       Throughput |
+|-------+--------------+-------------------|
+|     1 |      0.31 ms |         3248.7/s |
+|     2 |      0.42 ms |         4744.7/s |
+|     4 |      0.79 ms |         5062.9/s |
+|     8 |      0.78 ms |        10217.7/s |
+|    16 |      0.84 ms | 19158.1/s (best) |
++-----------------------------------------+
+```
+
+The "(best)" marker is plain ASCII, not a Unicode arrow -- found by
+actually running this on a legacy Windows console: an arrow glyph
+crashed with `UnicodeEncodeError` under the `cp1252` codec rich fell
+back to there.
+
+A batch-size override only applies to axis 0 of an input when that
+axis is genuinely dynamic in the model (verified: `mobilenetv2` and
+`bert-tiny` both declare it as the symbolic name `"batch_size"`, not a
+fixed int) -- a model exported with a fixed batch dimension keeps its
+own value instead of being forced into a shape it never declared
+support for. A batch size that fails aborts the whole sweep rather
+than being silently skipped, unlike `compare`'s per-device tolerance:
+reporting a worse batch size as the winner because a better one
+quietly failed would defeat the point of sweeping at all.
 
 ### CUDA EP: investigated, not pursued
 
