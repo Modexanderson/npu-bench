@@ -100,6 +100,47 @@ def generate_dummy_inputs(session: InferenceSession) -> dict[str, np.ndarray]:
     return feed
 
 
+def measure_process_memory_mb() -> float | None:
+    """Resident set size of the current process, in MB. None if
+    psutil isn't installed."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    return psutil.Process().memory_info().rss / (1024 * 1024)
+
+
+def _run_nvidia_smi(args: list[str]) -> str:
+    import subprocess
+
+    return subprocess.run(args, capture_output=True, text=True, timeout=5).stdout
+
+
+def measure_nvidia_gpu_power_w(run: Callable[[list[str]], str] = _run_nvidia_smi) -> float | None:
+    """Current power draw of the first NVIDIA GPU, in watts, via
+    `nvidia-smi`. None if nvidia-smi isn't on PATH, times out, or
+    returns anything that doesn't parse as a float.
+
+    This is deliberately NVIDIA-only: there's no equivalent
+    cross-vendor power-draw API at this level (no pip-installable,
+    driver-agnostic way to read AMD/Intel GPU or any NPU power draw),
+    so rather than build something that only half-works, this covers
+    the one vendor with a straightforward, scriptable tool for it.
+    """
+    import subprocess
+
+    try:
+        output = run(["nvidia-smi", "--query-gpu=power.draw", "--format=csv,noheader,nounits"])
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    first_line = output.strip().splitlines()[0] if output.strip() else ""
+    try:
+        return float(first_line)
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True)
 class BenchmarkResult:
     model: str
@@ -109,6 +150,17 @@ class BenchmarkResult:
     #: One entry per timed run, in order -- everything else on this
     #: class is derived from this.
     latencies_ms: tuple[float, ...]
+    #: Resident set size of this process right after the timed runs,
+    #: in MB. A simplified stand-in for "peak" memory (a true peak
+    #: would need a background sampling thread running throughout the
+    #: timed loop) -- None if psutil isn't installed.
+    peak_memory_mb: float | None = None
+    #: Current draw of the first NVIDIA GPU, in watts, sampled once
+    #: after the timed runs via nvidia-smi. None for CPU/NPU
+    #: benchmarks, non-NVIDIA GPUs, or when nvidia-smi isn't on PATH --
+    #: there's no equivalent cross-vendor power API at this level for
+    #: AMD/Intel GPUs or any NPU as of this writing.
+    power_draw_w: float | None = None
 
     @property
     def timed_runs(self) -> int:
@@ -229,6 +281,8 @@ def run_benchmark(
     devices: list | None = None,
     create_session: Callable[[str, str, str], InferenceSession] = _default_create_session,
     generate_inputs: Callable[[InferenceSession], dict[str, Any]] = generate_dummy_inputs,
+    measure_memory: Callable[[], float | None] = measure_process_memory_mb,
+    measure_power: Callable[[], float | None] = measure_nvidia_gpu_power_w,
 ) -> BenchmarkResult:
     """Benchmarks `model_path` on `device_type` ("npu", "gpu", or
     "cpu"), warming up `warmup` times (untimed) before timing
@@ -238,6 +292,8 @@ def run_benchmark(
     tests don't need real hardware. `create_session`/`generate_inputs`
     are injectable the same way, so the timing loop and stats above
     are fully testable without onnxruntime or a real model file.
+    `measure_power` is only called for a GPU benchmark -- power draw
+    of "the GPU" isn't a meaningful question for a CPU or NPU run.
     """
     if devices is None:
         from npu_bench.devices import detect_devices
@@ -289,6 +345,8 @@ def run_benchmark(
         provider=provider,
         warmup_runs=warmup,
         latencies_ms=tuple(latencies_ms),
+        peak_memory_mb=measure_memory(),
+        power_draw_w=measure_power() if device_type == "gpu" else None,
     )
 
 
@@ -301,6 +359,8 @@ def compare_devices(
     devices: list | None = None,
     create_session: Callable[[str, str, str], InferenceSession] = _default_create_session,
     generate_inputs: Callable[[InferenceSession], dict[str, Any]] = generate_dummy_inputs,
+    measure_memory: Callable[[], float | None] = measure_process_memory_mb,
+    measure_power: Callable[[], float | None] = measure_nvidia_gpu_power_w,
 ) -> dict[str, BenchmarkResult | BenchmarkError]:
     """Benchmarks `model_path` on every device type in `device_types`,
     returning a result (or, for a device that doesn't work, the
@@ -331,6 +391,8 @@ def compare_devices(
                 devices=devices,
                 create_session=create_session,
                 generate_inputs=generate_inputs,
+                measure_memory=measure_memory,
+                measure_power=measure_power,
             )
         except BenchmarkError as error:
             results[device_type] = error

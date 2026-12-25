@@ -162,20 +162,27 @@ actual published file -- not copied from documentation.
 -- see "Why ONNX Runtime + DirectML" above.
 
 `compare` runs all three side by side and shows a failing device's
-reason in the table instead of aborting the whole comparison:
+reason in the table instead of aborting the whole comparison. Memory
+(process RSS, via `psutil`) and GPU power draw (via `nvidia-smi`,
+NVIDIA-only) are included where available:
 
 ```
-                   npu-bench: bert-tiny -- NPU vs GPU vs CPU
-+-----------------------------------------------------------------------------+
-| Device | Provider                |    Mean |     p50 |     p95 | Throughput |
-|--------+-------------------------+---------+---------+---------+------------|
-| NPU    | No execution provider   |       - |       - |       - |          - |
-|        | for 'npu' actually      |         |         |         |            |
-|        | activated. Tried:       |         |         |         |            |
-| GPU    | DmlExecutionProvider    | 1.50 ms | 1.49 ms | 1.54 ms |    667.7/s |
-| CPU    | CPUExecutionProvider    | 0.18 ms | 0.18 ms | 0.19 ms |   5429.8/s |
-+-----------------------------------------------------------------------------+
+                                       npu-bench: bert-tiny -- NPU vs GPU vs CPU
++----------------------------------------------------------------------------------------------------------------------+
+| Device | Provider                                    |    Mean |     p50 |     p95 | Throughput | Memory | GPU power |
+|--------+---------------------------------------------+---------+---------+---------+------------+--------+-----------|
+| NPU    | No execution provider for 'npu' actually    |       - |       - |       - |          - |      - |         - |
+|        | activated. Tried:                           |         |         |         |            |        |           |
+| GPU    | DmlExecutionProvider                        | 6.61 ms | 6.19 ms | 8.77 ms |    151.2/s | 272 MB |     5.0 W |
+| CPU    | CPUExecutionProvider                        | 0.33 ms | 0.33 ms | 0.36 ms |   3072.8/s | 272 MB |         - |
++----------------------------------------------------------------------------------------------------------------------+
 ```
+
+This table is rendered at a fixed, wider console width (120 columns)
+rather than whatever the terminal auto-detects -- found by actually
+running it: 8 columns of provider names and metrics truncated
+`DmlExecutionProvider`/`CPUExecutionProvider` to unreadable fragments
+like `DmlExe…` at rich's narrower default widths.
 
 ### CUDA EP: investigated, not pursued
 

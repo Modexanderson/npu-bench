@@ -16,6 +16,8 @@ from npu_bench.runner import (
     _default_create_session,
     compare_devices,
     generate_dummy_inputs,
+    measure_nvidia_gpu_power_w,
+    measure_process_memory_mb,
     run_benchmark,
 )
 
@@ -80,6 +82,53 @@ class TestGenerateDummyInputs:
         session = _FakeSession([_FakeNode("x", [1], "tensor(complex64)")])
         feed = generate_dummy_inputs(session)
         assert feed["x"].dtype == np.float32
+
+
+class TestMeasureProcessMemoryMb:
+    def test_returns_a_positive_number_for_the_real_running_process(self) -> None:
+        # psutil is a real base dependency -- this exercises the
+        # actual import path, not a fake.
+        memory = measure_process_memory_mb()
+        assert memory is not None
+        assert memory > 0
+
+    def test_returns_none_when_psutil_is_not_installed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import sys
+
+        monkeypatch.setitem(sys.modules, "psutil", None)
+        assert measure_process_memory_mb() is None
+
+
+class TestMeasureNvidiaGpuPowerW:
+    def test_parses_a_well_formed_nvidia_smi_response(self) -> None:
+        power = measure_nvidia_gpu_power_w(run=lambda args: "45.23\n")
+        assert power == pytest.approx(45.23)
+
+    def test_returns_none_when_nvidia_smi_is_not_found(self) -> None:
+        def missing(args: list[str]) -> str:
+            raise FileNotFoundError("nvidia-smi not on PATH")
+
+        assert measure_nvidia_gpu_power_w(run=missing) is None
+
+    def test_returns_none_on_timeout(self) -> None:
+        import subprocess
+
+        def timing_out(args: list[str]) -> str:
+            raise subprocess.TimeoutExpired(args, 5)
+
+        assert measure_nvidia_gpu_power_w(run=timing_out) is None
+
+    def test_returns_none_for_empty_output(self) -> None:
+        assert measure_nvidia_gpu_power_w(run=lambda args: "") is None
+
+    def test_returns_none_for_unparseable_output(self) -> None:
+        assert measure_nvidia_gpu_power_w(run=lambda args: "N/A\n") is None
+
+    def test_uses_only_the_first_line_when_multiple_gpus_are_reported(self) -> None:
+        power = measure_nvidia_gpu_power_w(run=lambda args: "88.00\n45.23\n")
+        assert power == pytest.approx(88.00)
 
 
 class TestBenchmarkResult:
@@ -346,6 +395,56 @@ class TestRunBenchmark:
         run_benchmark("model.onnx", "cpu", warmup=0, iterations=1, create_session=create)
 
         assert calls[0] == ("model.onnx", "CPUExecutionProvider", "cpu")
+
+    def test_records_peak_memory_from_the_injected_measurer(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+        create, _ = self._fake_create_session(session)
+
+        result = run_benchmark(
+            "model.onnx",
+            "cpu",
+            warmup=0,
+            iterations=1,
+            devices=[Device(name="CPU", device_type="cpu", providers=("CPUExecutionProvider",))],
+            create_session=create,
+            measure_memory=lambda: 123.4,
+        )
+
+        assert result.peak_memory_mb == 123.4
+
+    def test_records_power_draw_for_a_gpu_benchmark(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+        create, _ = self._fake_create_session(session)
+
+        result = run_benchmark(
+            "model.onnx",
+            "gpu",
+            warmup=0,
+            iterations=1,
+            devices=[Device(name="GPU", device_type="gpu", providers=("DmlExecutionProvider",))],
+            create_session=create,
+            measure_power=lambda: 42.0,
+        )
+
+        assert result.power_draw_w == 42.0
+
+    def test_does_not_measure_power_for_a_cpu_benchmark(self) -> None:
+        session = _FakeSession([_FakeNode("x", [1], "tensor(float)")])
+        create, _ = self._fake_create_session(session)
+        power_calls = []
+
+        result = run_benchmark(
+            "model.onnx",
+            "cpu",
+            warmup=0,
+            iterations=1,
+            devices=[Device(name="CPU", device_type="cpu", providers=("CPUExecutionProvider",))],
+            create_session=create,
+            measure_power=lambda: power_calls.append(1) or 42.0,
+        )
+
+        assert power_calls == []
+        assert result.power_draw_w is None
 
 
 class TestCompareDevices:

@@ -36,3 +36,11 @@
   aren't installed here (only the display driver), and setting that up
   is a multi-GB undertaking that wouldn't add device coverage DirectML
   doesn't already provide on this machine.
+- Metrics collector: `run`/`compare` now report process memory (RSS,
+  via `psutil`, a new base dependency) and GPU power draw (via
+  `nvidia-smi`, NVIDIA-only -- no equivalent cross-vendor API exists at
+  this level). Power is only measured for GPU benchmarks. Fixed a
+  table-layout regression found by actually running `compare`: adding
+  two more columns truncated provider names to unreadable fragments
+  like "DmlExe…" at rich's default console width, so `compare`'s table
+  now renders at a fixed, wider width instead.

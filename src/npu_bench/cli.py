@@ -129,6 +129,10 @@ def run(model: str, device: str, warmup: int, iterations: int) -> None:
     table.add_row("p99 latency", f"{result.p99_ms:.2f} ms")
     table.add_row("Min / Max", f"{result.min_ms:.2f} / {result.max_ms:.2f} ms")
     table.add_row("Throughput", f"{result.throughput_ips:.1f} inferences/sec")
+    if result.peak_memory_mb is not None:
+        table.add_row("Process memory", f"{result.peak_memory_mb:.1f} MB")
+    if result.power_draw_w is not None:
+        table.add_row("GPU power draw", f"{result.power_draw_w:.1f} W")
 
     Console().print(table)
 
@@ -163,6 +167,8 @@ def compare(model: str, warmup: int, iterations: int) -> None:
     table.add_column("p50", justify="right")
     table.add_column("p95", justify="right")
     table.add_column("Throughput", justify="right")
+    table.add_column("Memory", justify="right")
+    table.add_column("GPU power", justify="right")
 
     for device_type in ("npu", "gpu", "cpu"):
         result = results[device_type]
@@ -172,8 +178,12 @@ def compare(model: str, warmup: int, iterations: int) -> None:
             # is several lines long and wrecks the table layout here.
             # `npu-bench run --device X` shows the complete message.
             summary = str(result).splitlines()[0]
-            table.add_row(device_type.upper(), f"[red]{summary}[/red]", "-", "-", "-", "-")
+            table.add_row(
+                device_type.upper(), f"[red]{summary}[/red]", "-", "-", "-", "-", "-", "-"
+            )
         else:
+            memory = f"{result.peak_memory_mb:.0f} MB" if result.peak_memory_mb is not None else "-"
+            power = f"{result.power_draw_w:.1f} W" if result.power_draw_w is not None else "-"
             table.add_row(
                 device_type.upper(),
                 result.provider,
@@ -181,6 +191,13 @@ def compare(model: str, warmup: int, iterations: int) -> None:
                 f"{result.p50_ms:.2f} ms",
                 f"{result.p95_ms:.2f} ms",
                 f"{result.throughput_ips:.1f}/s",
+                memory,
+                power,
             )
 
-    Console().print(table)
+    # 8 columns of provider names + metrics don't fit legibly in
+    # rich's narrower auto-detected widths (found by actually running
+    # this: DmlExecutionProvider/CPUExecutionProvider got truncated to
+    # "DmlExe…"/"CPUExe…"). A fixed, wider console avoids that without
+    # depending on the real terminal's width.
+    Console(width=120).print(table)
