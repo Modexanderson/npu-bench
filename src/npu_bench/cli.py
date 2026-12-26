@@ -12,7 +12,18 @@ from npu_bench import __version__
 from npu_bench.devices import detect_devices
 from npu_bench.models import MODEL_ZOO, ModelZooError, get_model, list_models
 from npu_bench.quantization import QuantizationError, compare_precisions
+from npu_bench.report import (
+    ReportError,
+    write_comparison_report,
+    write_sweep_report,
+)
 from npu_bench.runner import BenchmarkError, compare_devices, run_benchmark, sweep_batch_sizes
+
+_OUTPUT_OPTION = click.option(
+    "--output",
+    type=click.Path(dir_okay=False, writable=True, path_type=Path),
+    help="Also write a report here. Format is chosen by extension (.md or .html).",
+)
 
 
 @click.group(no_args_is_help=True)
@@ -146,7 +157,8 @@ def run(model: str, device: str, warmup: int, iterations: int) -> None:
 )
 @click.option("--warmup", default=5, show_default=True, help="Untimed warmup runs.")
 @click.option("--iterations", default=20, show_default=True, help="Timed runs to measure.")
-def compare(model: str, warmup: int, iterations: int) -> None:
+@_OUTPUT_OPTION
+def compare(model: str, warmup: int, iterations: int, output: Path | None) -> None:
     """Benchmark MODEL on NPU, GPU, and CPU side by side.
 
     A device that doesn't have a working execution provider shows its
@@ -161,7 +173,15 @@ def compare(model: str, warmup: int, iterations: int) -> None:
     except ModelZooError as error:
         raise click.ClickException(str(error)) from error
 
-    table = Table(title=f"npu-bench: {model} -- NPU vs GPU vs CPU")
+    title = f"npu-bench: {model} -- NPU vs GPU vs CPU"
+    if output is not None:
+        try:
+            write_comparison_report(output, results, title=title)
+        except ReportError as error:
+            raise click.ClickException(str(error)) from error
+        click.echo(f"Report written to {output}")
+
+    table = Table(title=title)
     table.add_column("Device", style="bold")
     table.add_column("Provider")
     table.add_column("Mean", justify="right")
@@ -236,8 +256,14 @@ def _parse_batch_sizes(value: str) -> tuple[int, ...]:
 )
 @click.option("--warmup", default=5, show_default=True, help="Untimed warmup runs per batch size.")
 @click.option("--iterations", default=20, show_default=True, help="Timed runs per batch size.")
+@_OUTPUT_OPTION
 def sweep(
-    model: str, device: str, batch_sizes: tuple[int, ...], warmup: int, iterations: int
+    model: str,
+    device: str,
+    batch_sizes: tuple[int, ...],
+    warmup: int,
+    iterations: int,
+    output: Path | None,
 ) -> None:
     """Benchmark MODEL at several batch sizes and find the best throughput.
 
@@ -259,7 +285,15 @@ def sweep(
 
     best = max(results, key=lambda r: r.throughput_ips)
 
-    table = Table(title=f"npu-bench: {model} on {device.upper()} -- batch size sweep")
+    title = f"npu-bench: {model} on {device.upper()} -- batch size sweep"
+    if output is not None:
+        try:
+            write_sweep_report(output, results, title=title)
+        except ReportError as error:
+            raise click.ClickException(str(error)) from error
+        click.echo(f"Report written to {output}")
+
+    table = Table(title=title)
     table.add_column("Batch", justify="right", style="bold")
     table.add_column("Mean latency", justify="right")
     table.add_column("Throughput", justify="right")
@@ -294,7 +328,8 @@ def sweep(
 )
 @click.option("--warmup", default=5, show_default=True, help="Untimed warmup runs per precision.")
 @click.option("--iterations", default=20, show_default=True, help="Timed runs per precision.")
-def quantize(model: str, device: str, warmup: int, iterations: int) -> None:
+@_OUTPUT_OPTION
+def quantize(model: str, device: str, warmup: int, iterations: int, output: Path | None) -> None:
     """Benchmark MODEL as FP32, FP16, and INT8 side by side.
 
     MODEL must be a model-zoo name, not an arbitrary file path: FP16
@@ -317,7 +352,15 @@ def quantize(model: str, device: str, warmup: int, iterations: int) -> None:
     except ModelZooError as error:
         raise click.ClickException(str(error)) from error
 
-    table = Table(title=f"npu-bench: {model} on {device.upper()} -- FP32 vs FP16 vs INT8")
+    title = f"npu-bench: {model} on {device.upper()} -- FP32 vs FP16 vs INT8"
+    if output is not None:
+        try:
+            write_comparison_report(output, results, title=title)
+        except ReportError as error:
+            raise click.ClickException(str(error)) from error
+        click.echo(f"Report written to {output}")
+
+    table = Table(title=title)
     table.add_column("Precision", style="bold")
     table.add_column("Provider")
     table.add_column("Mean", justify="right")

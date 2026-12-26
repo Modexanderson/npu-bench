@@ -79,3 +79,15 @@
   native FP16 CPU acceleration on this machine) -- FP16's real benefit
   shows up on GPU/NPU tensor cores, not CPU, which the comparison
   table surfaces rather than hides.
+- Report generation: `compare`, `sweep`, and `quantize` all accept
+  `--output PATH`, writing a self-contained Markdown or HTML report
+  (chosen by extension) alongside the usual terminal table, so a
+  benchmark run leaves behind something shareable instead of only a
+  table that scrolls away. HTML reports embed a throughput chart as a
+  base64 PNG (matplotlib, the `report` extra) so the file has no
+  sibling image to lose track of; Markdown needs nothing beyond the
+  standard library. Both comparison-shaped results (`compare`,
+  `quantize`) and the sweep's batch-size list share one module
+  (`report.py`) with renderers for each shape, since both already
+  carry the same per-row "real result or a clean failure reason"
+  distinction used throughout the rest of the comparison commands.

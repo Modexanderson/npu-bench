@@ -5,6 +5,8 @@ renders/handles the result."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from click.testing import CliRunner
 
@@ -304,6 +306,7 @@ class TestCompareCommand:
         assert result.exit_code == 0
         assert "--model" in result.output
         assert "NPU" in result.output
+        assert "--output" in result.output
 
     def test_truncates_a_multiline_error_to_its_first_line(
         self, monkeypatch: pytest.MonkeyPatch
@@ -343,6 +346,54 @@ class TestCompareCommand:
         assert "Tried:" in result.output
         assert "wreck the table layout" not in result.output
 
+    def _mock_compare_all_devices(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("npu_bench.cli._resolve_model", lambda model: "resolved.onnx")
+        monkeypatch.setattr(
+            "npu_bench.cli.compare_devices",
+            lambda *a, **k: {
+                "npu": BenchmarkError("not installed"),
+                "gpu": BenchmarkResult(
+                    model="resolved.onnx",
+                    device="gpu",
+                    provider="DmlExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(5.0,),
+                ),
+                "cpu": BenchmarkResult(
+                    model="resolved.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(1.0,),
+                ),
+            },
+        )
+
+    def test_output_writes_a_report_and_still_prints_the_table(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._mock_compare_all_devices(monkeypatch)
+        report_path = tmp_path / "report.md"
+
+        result = invoke("compare", "--model", "bert-tiny", "--output", str(report_path))
+
+        assert result.exit_code == 0
+        assert "CPUExecutionProvider" in result.output  # table still printed
+        assert f"Report written to {report_path}" in result.output
+        assert report_path.read_text(encoding="utf-8").startswith("# npu-bench:")
+
+    def test_output_rejects_an_unknown_extension(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._mock_compare_all_devices(monkeypatch)
+
+        result = invoke(
+            "compare", "--model", "bert-tiny", "--output", str(tmp_path / "report.pdf")
+        )
+
+        assert result.exit_code != 0
+        assert ".pdf" in result.output
+
 
 class TestSweepCommand:
     def _mock_sweep(self, monkeypatch: pytest.MonkeyPatch, results: list[BenchmarkResult]) -> list:
@@ -364,6 +415,7 @@ class TestSweepCommand:
         assert result.exit_code == 0
         assert "--model" in result.output
         assert "--batch-sizes" in result.output
+        assert "--output" in result.output
 
     def test_shows_a_row_per_result(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._mock_sweep(
@@ -476,6 +528,28 @@ class TestSweepCommand:
         args, kwargs = calls[0]
         assert args[1] == "cpu"
 
+    def test_output_writes_a_report(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        self._mock_sweep(
+            monkeypatch,
+            [
+                BenchmarkResult(
+                    model="resolved.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(1.0,),
+                    batch_size=1,
+                )
+            ],
+        )
+        report_path = tmp_path / "sweep.html"
+
+        result = invoke("sweep", "--model", "bert-tiny", "--output", str(report_path))
+
+        assert result.exit_code == 0
+        assert f"Report written to {report_path}" in result.output
+        assert report_path.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
 
 class TestQuantizeCommand:
     def test_requires_the_model_option(self) -> None:
@@ -493,6 +567,7 @@ class TestQuantizeCommand:
         assert result.exit_code == 0
         assert "--model" in result.output
         assert "FP32" in result.output
+        assert "--output" in result.output
 
     def test_shows_a_row_per_precision(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from npu_bench.runner import BenchmarkError as RunnerBenchmarkError
@@ -525,3 +600,36 @@ class TestQuantizeCommand:
         assert "FP16" in result.output
         assert "INT8" in result.output
         assert "can't load" in result.output
+
+    def test_output_writes_a_report(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        from npu_bench.runner import BenchmarkError as RunnerBenchmarkError
+
+        monkeypatch.setattr(
+            "npu_bench.cli.compare_precisions",
+            lambda *a, **k: {
+                "fp32": BenchmarkResult(
+                    model="m.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(10.0,),
+                ),
+                "fp16": RunnerBenchmarkError("FP16 conversion produced a model that can't load"),
+                "int8": BenchmarkResult(
+                    model="m-int8.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(5.0,),
+                ),
+            },
+        )
+        report_path = tmp_path / "quantize.md"
+
+        result = invoke(
+            "quantize", "--model", "mobilenetv2", "--output", str(report_path)
+        )
+
+        assert result.exit_code == 0
+        assert f"Report written to {report_path}" in result.output
+        assert report_path.read_text(encoding="utf-8").startswith("# npu-bench:")

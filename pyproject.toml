@@ -59,6 +59,7 @@ dev = [
     "onnxruntime",
     "onnx>=1.15",
     "onnxconverter-common>=1.14",
+    "matplotlib>=3.8",
     "pytest>=7.4",
     "pytest-cov>=4.1",
     "ruff>=0.4",

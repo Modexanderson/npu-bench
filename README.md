@@ -122,6 +122,9 @@ pip install npu-bench[directml]
 
 # FP32 -> FP16 conversion for `npu-bench quantize`
 pip install npu-bench[quantization]
+
+# charts in `--output report.html` reports
+pip install npu-bench[report]
 ```
 
 ## Usage
@@ -134,6 +137,7 @@ npu-bench run --model NAME --device cpu   # benchmark a zoo model or file path
 npu-bench compare --model NAME            # benchmark on NPU, GPU, and CPU side by side
 npu-bench sweep --model NAME --device cpu --batch-sizes 1,2,4,8,16,32  # find the best batch size
 npu-bench quantize --model NAME --device cpu  # benchmark FP32 vs FP16 vs INT8
+npu-bench compare --model NAME --output report.html  # also write a shareable report
 ```
 
 The model zoo currently has six entries -- `mobilenetv2`, `resnet50`,
@@ -259,6 +263,22 @@ that rather than hiding it. On a model without a registered INT8
 variant (e.g. `bert-tiny`), or where FP16 conversion fails to produce
 a loadable model (also `bert-tiny` -- see "Day 9" in CHANGELOG.md),
 each shows its own error row instead of aborting the whole comparison.
+
+### Reports: `--output report.md` / `--output report.html`
+
+`compare`, `sweep`, and `quantize` all accept `--output PATH`, writing
+a report alongside the usual terminal table -- Markdown or HTML,
+chosen by the file's extension. The terminal table is still printed
+either way; `--output` is additive, not a replacement for it. An HTML
+report embeds a throughput bar chart as a base64 PNG (needs the
+`report` extra for matplotlib), so the whole thing stays one
+self-contained file with no sibling image to lose track of when
+sharing it.
+
+```bash
+npu-bench compare --model mobilenetv2 --output mobilenetv2-compare.html
+# Report written to mobilenetv2-compare.html
+```
 
 `devices` output on a Ryzen AI 9 HX 370 with `onnxruntime-directml` installed:
 
