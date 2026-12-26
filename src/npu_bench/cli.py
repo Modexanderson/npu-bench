@@ -11,6 +11,7 @@ from rich.table import Table
 from npu_bench import __version__
 from npu_bench.devices import detect_devices
 from npu_bench.models import MODEL_ZOO, ModelZooError, get_model, list_models
+from npu_bench.quantization import QuantizationError, compare_precisions
 from npu_bench.runner import BenchmarkError, compare_devices, run_benchmark, sweep_batch_sizes
 
 
@@ -276,3 +277,63 @@ def sweep(
         )
 
     Console().print(table)
+
+
+@main.command()
+@click.option(
+    "--model",
+    required=True,
+    help="A model-zoo name (not a file path) -- FP16/INT8 variants are resolved from it.",
+)
+@click.option(
+    "--device",
+    type=click.Choice(["npu", "gpu", "cpu"]),
+    default="cpu",
+    show_default=True,
+    help="Device to benchmark.",
+)
+@click.option("--warmup", default=5, show_default=True, help="Untimed warmup runs per precision.")
+@click.option("--iterations", default=20, show_default=True, help="Timed runs per precision.")
+def quantize(model: str, device: str, warmup: int, iterations: int) -> None:
+    """Benchmark MODEL as FP32, FP16, and INT8 side by side.
+
+    MODEL must be a model-zoo name, not an arbitrary file path: FP16
+    is converted on the fly from the zoo's own FP32 file, and INT8 is
+    looked up as a separate "<model>-int8" zoo entry, so both need the
+    zoo's bookkeeping to resolve. Not every model has an INT8 entry,
+    and FP16 conversion doesn't work for every architecture (verified:
+    it fails to load afterward for bert-tiny, a transformer, though it
+    works cleanly for mobilenetv2, a plain CNN) -- either shows its
+    failure reason in the table rather than stopping the comparison.
+    """
+    if model not in MODEL_ZOO:
+        raise click.ClickException(
+            f"{model!r} isn't a zoo model ({', '.join(sorted(MODEL_ZOO))}). "
+            "quantize needs a zoo name, not a file path, to resolve FP16/INT8 variants."
+        )
+
+    try:
+        results = compare_precisions(model, device, warmup=warmup, iterations=iterations)
+    except ModelZooError as error:
+        raise click.ClickException(str(error)) from error
+
+    table = Table(title=f"npu-bench: {model} on {device.upper()} -- FP32 vs FP16 vs INT8")
+    table.add_column("Precision", style="bold")
+    table.add_column("Provider")
+    table.add_column("Mean", justify="right")
+    table.add_column("Throughput", justify="right")
+
+    for precision in ("fp32", "fp16", "int8"):
+        result = results[precision]
+        if isinstance(result, (BenchmarkError, QuantizationError)):
+            summary = str(result).splitlines()[0]
+            table.add_row(precision.upper(), f"[red]{summary}[/red]", "-", "-")
+        else:
+            table.add_row(
+                precision.upper(),
+                result.provider,
+                f"{result.mean_ms:.2f} ms",
+                f"{result.throughput_ips:.1f}/s",
+            )
+
+    Console(width=100).print(table)

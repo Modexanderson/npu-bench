@@ -119,6 +119,9 @@ pip install npu-bench[cpu]
 
 # NPU/GPU via DirectML, Windows only
 pip install npu-bench[directml]
+
+# FP32 -> FP16 conversion for `npu-bench quantize`
+pip install npu-bench[quantization]
 ```
 
 ## Usage
@@ -130,14 +133,17 @@ npu-bench models download NAME  # download and verify a model, caching it in ~/.
 npu-bench run --model NAME --device cpu   # benchmark a zoo model or file path
 npu-bench compare --model NAME            # benchmark on NPU, GPU, and CPU side by side
 npu-bench sweep --model NAME --device cpu --batch-sizes 1,2,4,8,16,32  # find the best batch size
+npu-bench quantize --model NAME --device cpu  # benchmark FP32 vs FP16 vs INT8
 ```
 
-The model zoo currently has four entries -- `mobilenetv2`, `resnet50`,
-`bert-tiny` (a small BERT with random weights, useful for
-latency/throughput timing even though its outputs aren't meaningful),
-and `whisper-tiny` (audio encoder only). Every download is verified by
-SHA256 against a hash recorded in `models.py`, checked against the
-actual published file -- not copied from documentation.
+The model zoo currently has six entries -- `mobilenetv2`, `resnet50`,
+`mobilenetv2-int8`/`resnet50-int8` (the same two, statically quantized,
+from the ONNX Model Zoo's own pre-validated files), `bert-tiny` (a
+small BERT with random weights, useful for latency/throughput timing
+even though its outputs aren't meaningful), and `whisper-tiny` (audio
+encoder only). Every download is verified by SHA256 against a hash
+recorded in `models.py`, checked against the actual published file --
+not copied from documentation.
 
 `run` output on this machine (`--device gpu`, RTX 4070 Laptop GPU via DirectML):
 
@@ -232,6 +238,27 @@ NPU/GPU coverage DirectML doesn't already provide here -- not worth it
 for this machine. A machine with CUDA already set up for other work
 would likely get `CUDAExecutionProvider` for free from `onnxruntime-gpu`,
 since it's one of `_PROVIDER_PRIORITY`'s candidates already.
+
+### `quantize`: FP32 vs FP16 vs INT8
+
+```
+   npu-bench: mobilenetv2 on CPU -- FP32 vs FP16 vs INT8
++---------------------------------------------------------+
+| Precision | Provider             |    Mean | Throughput |
+|-----------+----------------------+---------+------------|
+| FP32      | CPUExecutionProvider | 4.45 ms |    224.6/s |
+| FP16      | CPUExecutionProvider | 9.62 ms |    103.9/s |
+| INT8      | CPUExecutionProvider | 3.43 ms |    291.7/s |
++---------------------------------------------------------+
+```
+
+FP16 is genuinely *slower* than FP32 here -- a real finding, not a
+bug: this CPU has no native FP16 acceleration, so FP16's actual
+benefit shows up on GPU/NPU tensor cores, not CPU. `quantize` surfaces
+that rather than hiding it. On a model without a registered INT8
+variant (e.g. `bert-tiny`), or where FP16 conversion fails to produce
+a loadable model (also `bert-tiny` -- see "Day 9" in CHANGELOG.md),
+each shows its own error row instead of aborting the whole comparison.
 
 `devices` output on a Ryzen AI 9 HX 370 with `onnxruntime-directml` installed:
 

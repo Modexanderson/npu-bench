@@ -59,3 +59,23 @@
   UnicodeEncodeError by actually running this on a legacy Windows
   console: a Unicode arrow marking the best batch size crashed under
   the cp1252 codec, replaced with plain ASCII.
+- `npu-bench quantize`: benchmarks a model as FP32, FP16, and INT8 side
+  by side. Added real, verified INT8 model-zoo entries
+  (`mobilenetv2-int8`, `resnet50-int8`, both from the ONNX Model Zoo's
+  own pre-quantized files) rather than attempting on-the-fly INT8
+  quantization, which needs a representative calibration dataset to
+  mean anything for static quantization. FP16 is converted on the fly
+  via the new `quantization` extra (`onnx` + `onnxconverter-common`)
+  and is genuinely best-effort -- verified directly, not assumed:
+  `mobilenetv2` (a plain CNN) converts and loads cleanly, but
+  `bert-tiny` (a transformer) produces a model ONNX Runtime refuses to
+  load, with a type mismatch on a `Cast` node. Not every model has an
+  INT8 entry either. Both gaps are reported as a clean per-row failure
+  in the comparison table rather than crashing or being silently
+  skipped -- the same tolerant philosophy as `compare`'s per-device
+  handling, since "not every precision works for every architecture"
+  is the expected norm here, not an anomaly. Also found, on real CPU
+  hardware: FP16 is *slower* than FP32 on `CPUExecutionProvider` (no
+  native FP16 CPU acceleration on this machine) -- FP16's real benefit
+  shows up on GPU/NPU tensor cores, not CPU, which the comparison
+  table surfaces rather than hides.

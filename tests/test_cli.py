@@ -58,6 +58,10 @@ class TestMainGroup:
         result = invoke("--help")
         assert "sweep" in result.output
 
+    def test_help_lists_quantize_command(self) -> None:
+        result = invoke("--help")
+        assert "quantize" in result.output
+
 
 class TestDevicesCommand:
     def test_help_text(self) -> None:
@@ -471,3 +475,53 @@ class TestSweepCommand:
 
         args, kwargs = calls[0]
         assert args[1] == "cpu"
+
+
+class TestQuantizeCommand:
+    def test_requires_the_model_option(self) -> None:
+        result = invoke("quantize")
+        assert result.exit_code != 0
+        assert "--model" in result.output
+
+    def test_rejects_a_non_zoo_model_path(self) -> None:
+        result = invoke("quantize", "--model", "./some/local/file.onnx")
+        assert result.exit_code != 0
+        assert "isn't a zoo model" in result.output
+
+    def test_help_text(self) -> None:
+        result = invoke("quantize", "--help")
+        assert result.exit_code == 0
+        assert "--model" in result.output
+        assert "FP32" in result.output
+
+    def test_shows_a_row_per_precision(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from npu_bench.runner import BenchmarkError as RunnerBenchmarkError
+
+        monkeypatch.setattr(
+            "npu_bench.cli.compare_precisions",
+            lambda *a, **k: {
+                "fp32": BenchmarkResult(
+                    model="m.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(10.0,),
+                ),
+                "fp16": RunnerBenchmarkError("FP16 conversion produced a model that can't load"),
+                "int8": BenchmarkResult(
+                    model="m-int8.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(5.0,),
+                ),
+            },
+        )
+
+        result = invoke("quantize", "--model", "mobilenetv2")
+
+        assert result.exit_code == 0
+        assert "FP32" in result.output
+        assert "FP16" in result.output
+        assert "INT8" in result.output
+        assert "can't load" in result.output

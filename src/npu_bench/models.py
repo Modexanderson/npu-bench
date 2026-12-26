@@ -62,6 +62,17 @@ MODEL_ZOO: dict[str, ModelSpec] = {
         size_bytes=13964571,
         description="MobileNet v2 (opset 12), image classification -- ONNX Model Zoo",
     ),
+    "mobilenetv2-int8": ModelSpec(
+        name="mobilenetv2-int8",
+        url=(
+            "https://media.githubusercontent.com/media/onnx/models/main/"
+            "validated/vision/classification/mobilenet/model/mobilenetv2-12-int8.onnx"
+        ),
+        filename="mobilenetv2-12-int8.onnx",
+        sha256="cc028fe6cae7bc11a4ff53cfc9b79c920e8be65ce33a904ec3e2a8f66d77f95f",
+        size_bytes=3655033,
+        description="MobileNet v2, statically quantized to INT8 -- ONNX Model Zoo",
+    ),
     "resnet50": ModelSpec(
         name="resnet50",
         url=(
@@ -72,6 +83,17 @@ MODEL_ZOO: dict[str, ModelSpec] = {
         sha256="3f03fdef724b22947eed826f1eef1dc5c34151bb4c37d634f1db89dfa2dd1526",
         size_bytes=102576593,
         description="ResNet-50 v1 (opset 12), image classification -- ONNX Model Zoo",
+    ),
+    "resnet50-int8": ModelSpec(
+        name="resnet50-int8",
+        url=(
+            "https://media.githubusercontent.com/media/onnx/models/main/"
+            "validated/vision/classification/resnet/model/resnet50-v1-12-int8.onnx"
+        ),
+        filename="resnet50-v1-12-int8.onnx",
+        sha256="c234f30975989788b4405f25253275aae247ab6dbdd34aaa69ab0a59ff76f6d0",
+        size_bytes=25816052,
+        description="ResNet-50 v1, statically quantized to INT8 -- ONNX Model Zoo",
     ),
     "bert-tiny": ModelSpec(
         name="bert-tiny",

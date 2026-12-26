@@ -39,7 +39,14 @@ def _real_download(url: str, dest: Path) -> None:
 class TestListModels:
     def test_returns_all_registered_models(self) -> None:
         names = {spec.name for spec in list_models()}
-        assert names == {"mobilenetv2", "resnet50", "bert-tiny", "whisper-tiny"}
+        assert names == {
+            "mobilenetv2",
+            "mobilenetv2-int8",
+            "resnet50",
+            "resnet50-int8",
+            "bert-tiny",
+            "whisper-tiny",
+        }
 
     def test_every_entry_has_a_nonempty_description(self) -> None:
         for spec in list_models():

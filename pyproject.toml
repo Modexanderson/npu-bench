@@ -50,8 +50,15 @@ cpu = ["onnxruntime"]
 # today.
 directml = ["onnxruntime-directml"]
 report = ["matplotlib>=3.8"]
+# For npu-bench quantize's on-the-fly FP32 -> FP16 conversion.
+# Genuinely doesn't work for every model architecture (verified:
+# bert-tiny fails to load afterward) -- not a dependency most other
+# commands need, so it's kept optional rather than a base dependency.
+quantization = ["onnx>=1.15", "onnxconverter-common>=1.14"]
 dev = [
     "onnxruntime",
+    "onnx>=1.15",
+    "onnxconverter-common>=1.14",
     "pytest>=7.4",
     "pytest-cov>=4.1",
     "ruff>=0.4",
