@@ -138,6 +138,7 @@ npu-bench compare --model NAME            # benchmark on NPU, GPU, and CPU side 
 npu-bench sweep --model NAME --device cpu --batch-sizes 1,2,4,8,16,32  # find the best batch size
 npu-bench quantize --model NAME --device cpu  # benchmark FP32 vs FP16 vs INT8
 npu-bench compare --model NAME --output report.html  # also write a shareable report
+npu-bench diff before.json after.json     # diff two saved JSON reports, e.g. before/after a driver update
 ```
 
 The model zoo currently has six entries -- `mobilenetv2`, `resnet50`,
@@ -264,21 +265,60 @@ variant (e.g. `bert-tiny`), or where FP16 conversion fails to produce
 a loadable model (also `bert-tiny` -- see "Day 9" in CHANGELOG.md),
 each shows its own error row instead of aborting the whole comparison.
 
-### Reports: `--output report.md` / `--output report.html`
+### Reports: `--output report.md` / `.html` / `.json`
 
 `run`, `compare`, `sweep`, and `quantize` all accept `--output PATH`, writing
-a report alongside the usual terminal table -- Markdown or HTML,
-chosen by the file's extension. The terminal table is still printed
-either way; `--output` is additive, not a replacement for it. An HTML
-report embeds a throughput bar chart as a base64 PNG (needs the
-`report` extra for matplotlib), so the whole thing stays one
+a report alongside the usual terminal table -- Markdown, HTML, or
+JSON, chosen by the file's extension. The terminal table is still
+printed either way; `--output` is additive, not a replacement for it.
+An HTML report embeds a throughput bar chart as a base64 PNG (needs
+the `report` extra for matplotlib), so the whole thing stays one
 self-contained file with no sibling image to lose track of when
-sharing it.
+sharing it. A JSON report is meant to be loaded back in (see `diff`
+below), not read directly -- Markdown/HTML are the human-readable
+formats.
 
 ```bash
 npu-bench compare --model mobilenetv2 --output mobilenetv2-compare.html
 # Report written to mobilenetv2-compare.html
 ```
+
+### `diff`: compare two saved JSON reports
+
+Save a `--output *.json` report before changing something on the
+machine -- a driver update, a new ONNX Runtime build, a BIOS setting --
+and another after, then diff them label by label:
+
+```bash
+npu-bench compare --model mobilenetv2 --output before.json
+# ... update the DirectML driver ...
+npu-bench compare --model mobilenetv2 --output after.json
+npu-bench diff before.json after.json
+```
+
+```
+npu-bench diff: npu-bench: mobilenetv2 -- NPU vs GPU vs CPU -> npu-bench: mobilenetv2 -- NPU vs GPU vs CPU
++--------------------------------------------------------------------------------------------------+
+| Label |                           Before |                             After | Throughput change |
+|-------+----------------------------------+-----------------------------------+-------------------|
+| NPU   |  No execution provider for 'npu' |   No execution provider for 'npu' |                 - |
+|       |       actually activated. Tried: |        actually activated. Tried: |                   |
+| GPU   |                4.22 ms (237.2/s) |                 2.60 ms (384.4/s) |            +62.0% |
+| CPU   |                8.86 ms (112.8/s) |                 4.53 ms (220.9/s) |            +95.8% |
++--------------------------------------------------------------------------------------------------+
+```
+
+(The GPU/CPU improvement above is real output from this machine
+across two separate runs -- just normal run-to-run variance, not an
+actual driver change, since nothing on the machine changed between
+them.) Only JSON round-trips -- Markdown/HTML are for people, not for
+loading back in, so `diff` rejects them with a clear error. A label
+present on only one side (e.g. an NPU execution provider that starts
+working after a driver update and simply didn't exist in the "before"
+report at all) shows as "(missing)" instead of failing the whole diff.
+Diffing a device comparison against a batch-size sweep is rejected --
+they're not the same shape, and row-by-row label matching between them
+wouldn't mean anything.
 
 `devices` output on a Ryzen AI 9 HX 370 with `onnxruntime-directml` installed:
 

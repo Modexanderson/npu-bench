@@ -64,6 +64,10 @@ class TestMainGroup:
         result = invoke("--help")
         assert "quantize" in result.output
 
+    def test_help_lists_diff_command(self) -> None:
+        result = invoke("--help")
+        assert "diff" in result.output
+
 
 class TestDevicesCommand:
     def test_help_text(self) -> None:
@@ -659,3 +663,104 @@ class TestQuantizeCommand:
         assert result.exit_code == 0
         assert f"Report written to {report_path}" in result.output
         assert report_path.read_text(encoding="utf-8").startswith("# npu-bench:")
+
+
+class TestDiffCommand:
+    def _write_report(self, path: Path, rows: dict, *, title: str = "t") -> None:
+        from npu_bench.report import write_comparison_report
+
+        results = {
+            label: (
+                row
+                if isinstance(row, BenchmarkError)
+                else BenchmarkResult(
+                    model="m.onnx",
+                    device=label,
+                    provider=row.get("provider", "CPUExecutionProvider"),
+                    warmup_runs=5,
+                    latencies_ms=row.get("latencies_ms", (10.0,)),
+                )
+            )
+            for label, row in rows.items()
+        }
+        write_comparison_report(path, results, title=title)
+
+    def test_requires_two_arguments(self, tmp_path: Path) -> None:
+        self._write_report(tmp_path / "before.json", {"cpu": {}})
+        result = invoke("diff", str(tmp_path / "before.json"))
+        assert result.exit_code != 0
+
+    def test_shows_a_row_per_label_with_a_throughput_change(self, tmp_path: Path) -> None:
+        self._write_report(
+            tmp_path / "before.json", {"cpu": {"latencies_ms": (10.0,)}}, title="before run"
+        )
+        self._write_report(
+            tmp_path / "after.json", {"cpu": {"latencies_ms": (5.0,)}}, title="after run"
+        )
+
+        result = invoke("diff", str(tmp_path / "before.json"), str(tmp_path / "after.json"))
+
+        assert result.exit_code == 0
+        assert "CPU" in result.output
+        assert "before run" in result.output
+        assert "after run" in result.output
+        # mean halved -> throughput doubled -> +100% change
+        assert "+100.0%" in result.output
+
+    def test_shows_missing_for_a_label_only_in_after(self, tmp_path: Path) -> None:
+        self._write_report(tmp_path / "before.json", {"cpu": {}})
+        self._write_report(tmp_path / "after.json", {"cpu": {}, "npu": {}})
+
+        result = invoke("diff", str(tmp_path / "before.json"), str(tmp_path / "after.json"))
+
+        assert result.exit_code == 0
+        assert "NPU" in result.output
+        assert "missing" in result.output
+
+    def test_rejects_a_markdown_report_since_only_json_round_trips(
+        self, tmp_path: Path
+    ) -> None:
+        from npu_bench.report import write_comparison_report
+
+        md_path = tmp_path / "before.md"
+        write_comparison_report(
+            md_path,
+            {
+                "cpu": BenchmarkResult(
+                    model="m.onnx",
+                    device="cpu",
+                    provider="CPUExecutionProvider",
+                    warmup_runs=5,
+                    latencies_ms=(1.0,),
+                )
+            },
+            title="t",
+        )
+        self._write_report(tmp_path / "after.json", {"cpu": {}})
+
+        result = invoke("diff", str(md_path), str(tmp_path / "after.json"))
+
+        assert result.exit_code != 0
+        assert "as a JSON report" in result.output
+
+    def test_rejects_valid_json_that_isnt_a_report(self, tmp_path: Path) -> None:
+        import json
+
+        not_a_report = tmp_path / "before.json"
+        not_a_report.write_text(json.dumps({"hello": "world"}), encoding="utf-8")
+        self._write_report(tmp_path / "after.json", {"cpu": {}})
+
+        result = invoke("diff", str(not_a_report), str(tmp_path / "after.json"))
+
+        assert result.exit_code != 0
+        assert "doesn't look like a report" in result.output
+
+    def test_rejects_a_missing_file(self, tmp_path: Path) -> None:
+        self._write_report(tmp_path / "after.json", {"cpu": {}})
+        result = invoke("diff", str(tmp_path / "does-not-exist.json"), str(tmp_path / "after.json"))
+        assert result.exit_code != 0
+
+    def test_help_text(self) -> None:
+        result = invoke("diff", "--help")
+        assert result.exit_code == 0
+        assert "driver update" in result.output

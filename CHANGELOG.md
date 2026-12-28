@@ -100,3 +100,17 @@
   color codes on its own, and every failure path already raises a
   `click.ClickException` (clean message, non-zero exit, no traceback)
   rather than needing a separate "CI mode" flag.
+- `npu-bench diff BEFORE AFTER`: diffs two saved JSON reports by
+  throughput, label by label -- e.g. run `compare --output before.json`,
+  update a driver, run `compare --output after.json` again, then `diff`
+  the two to see what changed. Needed a machine-readable report format
+  first, so `--output` now also accepts `.json` (alongside the existing
+  `.md`/`.html`), serializing the same per-row data the other formats
+  render, keyed by label (device, precision, or batch size) so it can
+  be loaded back and matched up later. A label missing from either
+  side (e.g. an NPU execution provider that didn't exist in the
+  "before" report at all) shows as "(missing)" rather than failing the
+  whole diff -- that is exactly the case this command exists for.
+  Diffing two reports of different kinds (a device comparison against
+  a batch-size sweep) is rejected with a clear error rather than
+  producing a meaningless row-by-row match.

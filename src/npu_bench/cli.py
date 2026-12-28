@@ -13,7 +13,10 @@ from npu_bench.devices import detect_devices
 from npu_bench.models import MODEL_ZOO, ModelZooError, get_model, list_models
 from npu_bench.quantization import QuantizationError, compare_precisions
 from npu_bench.report import (
+    DiffRow,
     ReportError,
+    diff_reports,
+    load_report,
     write_comparison_report,
     write_sweep_report,
 )
@@ -22,7 +25,7 @@ from npu_bench.runner import BenchmarkError, compare_devices, run_benchmark, swe
 _OUTPUT_OPTION = click.option(
     "--output",
     type=click.Path(dir_okay=False, writable=True, path_type=Path),
-    help="Also write a report here. Format is chosen by extension (.md or .html).",
+    help="Also write a report here. Format is chosen by extension (.md/.html/.json).",
 )
 
 
@@ -390,5 +393,65 @@ def quantize(model: str, device: str, warmup: int, iterations: int, output: Path
                 f"{result.mean_ms:.2f} ms",
                 f"{result.throughput_ips:.1f}/s",
             )
+
+    Console(width=100).print(table)
+
+
+def _diff_cell(row: dict | None) -> str:
+    if row is None:
+        return "[dim](missing)[/dim]"
+    if "error" in row:
+        return f"[red]{row['error']}[/red]"
+    return f"{row['mean_ms']:.2f} ms ({row['throughput_ips']:.1f}/s)"
+
+
+def _diff_change(before: dict | None, after: dict | None) -> str:
+    if before is None or after is None or "error" in before or "error" in after:
+        return "-"
+    before_tp, after_tp = before["throughput_ips"], after["throughput_ips"]
+    if before_tp <= 0:
+        return "-"
+    pct = (after_tp - before_tp) / before_tp * 100
+    color = "green" if pct >= 0 else "red"
+    sign = "+" if pct >= 0 else ""
+    return f"[{color}]{sign}{pct:.1f}%[/{color}]"
+
+
+@main.command()
+@click.argument("before", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.argument("after", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def diff(before: Path, after: Path) -> None:
+    """Diff two saved JSON reports by throughput, e.g. BEFORE and AFTER
+    a driver update.
+
+    Both files must come from a `--output *.json` run of `run`,
+    `compare`, `sweep`, or `quantize` -- the Markdown/HTML report
+    formats are meant to be read, not loaded back in, so only JSON
+    round-trips. A label (device, precision, or batch size) missing
+    from one side shows as "(missing)" instead of failing the whole
+    diff -- useful for exactly the case this command exists for: a new
+    NPU execution provider showing up after a driver update that
+    simply wasn't there in the "before" report at all.
+    """
+    try:
+        before_data = load_report(before)
+        after_data = load_report(after)
+        rows: list[DiffRow] = diff_reports(before_data, after_data)
+    except ReportError as error:
+        raise click.ClickException(str(error)) from error
+
+    table = Table(title=f"npu-bench diff: {before_data['title']} -> {after_data['title']}")
+    table.add_column("Label", style="bold")
+    table.add_column("Before", justify="right")
+    table.add_column("After", justify="right")
+    table.add_column("Throughput change", justify="right")
+
+    for row in rows:
+        table.add_row(
+            row.label.upper(),
+            _diff_cell(row.before),
+            _diff_cell(row.after),
+            _diff_change(row.before, row.after),
+        )
 
     Console(width=100).print(table)

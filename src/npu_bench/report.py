@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import base64
 import io
+import json
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from npu_bench.quantization import QuantizationError
 from npu_bench.runner import BenchmarkError, BenchmarkResult
@@ -210,11 +213,59 @@ def render_sweep_html(results: list[BenchmarkResult], *, title: str, chart: bool
     return _html_document(title, table_html, chart_png)
 
 
+def _comparison_row_dict(result: _ResultOrError) -> dict[str, Any]:
+    """The row shapes a JSON report can round-trip through `load_report`
+    and `diff_reports` -- plain JSON-serializable values only, no
+    BenchmarkResult/exception objects (those don't survive a save/load
+    round trip, and diffing a *later* run against this one has no
+    reason to expect the same object types anyway)."""
+    if _is_error(result):
+        return {"error": str(result).splitlines()[0]}
+    return {
+        "provider": result.provider,
+        "mean_ms": result.mean_ms,
+        "p50_ms": result.p50_ms,
+        "p95_ms": result.p95_ms,
+        "throughput_ips": result.throughput_ips,
+        "peak_memory_mb": result.peak_memory_mb,
+        "power_draw_w": result.power_draw_w,
+    }
+
+
+def render_comparison_json(results: dict[str, _ResultOrError], *, title: str) -> dict[str, Any]:
+    """Renders the same data as `render_comparison_markdown` as a plain
+    JSON-serializable dict -- meant to be loaded back later (see
+    `load_report`/`diff_reports`), not read directly like the Markdown
+    /HTML reports."""
+    return {
+        "kind": "comparison",
+        "title": title,
+        "rows": {label: _comparison_row_dict(result) for label, result in results.items()},
+    }
+
+
+def render_sweep_json(results: list[BenchmarkResult], *, title: str) -> dict[str, Any]:
+    """Renders a `sweep_batch_sizes` result list the same way, keyed by
+    batch size (as a string -- JSON object keys are always strings)."""
+    return {
+        "kind": "sweep",
+        "title": title,
+        "rows": {
+            str(result.batch_size): {
+                "mean_ms": result.mean_ms,
+                "throughput_ips": result.throughput_ips,
+            }
+            for result in results
+        },
+    }
+
+
 _RENDERERS = {
-    ".md": (render_comparison_markdown, render_sweep_markdown),
-    ".markdown": (render_comparison_markdown, render_sweep_markdown),
-    ".html": (render_comparison_html, render_sweep_html),
-    ".htm": (render_comparison_html, render_sweep_html),
+    ".md": (render_comparison_markdown, render_sweep_markdown, False),
+    ".markdown": (render_comparison_markdown, render_sweep_markdown, False),
+    ".html": (render_comparison_html, render_sweep_html, False),
+    ".htm": (render_comparison_html, render_sweep_html, False),
+    ".json": (render_comparison_json, render_sweep_json, True),
 }
 
 
@@ -222,17 +273,20 @@ def write_comparison_report(
     path: str | Path, results: dict[str, _ResultOrError], *, title: str
 ) -> None:
     """Writes `results` (a `compare_devices`/`compare_precisions`
-    return value) to `path`, choosing Markdown or HTML by its
-    extension."""
-    comparison_renderer, _ = _renderer_for(path)
-    Path(path).write_text(comparison_renderer(results, title=title), encoding="utf-8")
+    return value) to `path`, choosing a format by its extension."""
+    comparison_renderer, _, is_json = _renderer_for(path)
+    content = comparison_renderer(results, title=title)
+    text = json.dumps(content, indent=2) if is_json else content
+    Path(path).write_text(text, encoding="utf-8")
 
 
 def write_sweep_report(path: str | Path, results: list[BenchmarkResult], *, title: str) -> None:
     """Writes `results` (a `sweep_batch_sizes` return value) to `path`,
-    choosing Markdown or HTML by its extension."""
-    _, sweep_renderer = _renderer_for(path)
-    Path(path).write_text(sweep_renderer(results, title=title), encoding="utf-8")
+    choosing a format by its extension."""
+    _, sweep_renderer, is_json = _renderer_for(path)
+    content = sweep_renderer(results, title=title)
+    text = json.dumps(content, indent=2) if is_json else content
+    Path(path).write_text(text, encoding="utf-8")
 
 
 def _renderer_for(path: str | Path) -> tuple:
@@ -244,3 +298,53 @@ def _renderer_for(path: str | Path) -> tuple:
             f"Don't know how to write a report with extension {suffix!r} -- "
             f"use one of {', '.join(sorted(_RENDERERS))}."
         ) from None
+
+
+def load_report(path: str | Path) -> dict[str, Any]:
+    """Loads a JSON report written by `write_comparison_report`/
+    `write_sweep_report` (`--output *.json`) back into the dict shape
+    `render_comparison_json`/`render_sweep_json` produced."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ReportError(f"Can't read {path!s} as a JSON report: {error}") from error
+    if not isinstance(data, dict) or "kind" not in data or "rows" not in data:
+        raise ReportError(
+            f"{path!s} doesn't look like a report npu-bench wrote -- missing "
+            "'kind'/'rows'. Only a JSON report (--output *.json) can be diffed."
+        )
+    return data
+
+
+@dataclass(frozen=True)
+class DiffRow:
+    """One label's before/after comparison -- `before`/`after` are the
+    raw JSON row dicts (see `_comparison_row_dict`/`render_sweep_json`),
+    `None` when that label is missing from one side entirely (e.g. a
+    device or precision that didn't exist in an older report)."""
+
+    label: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+
+
+def diff_reports(before: dict[str, Any], after: dict[str, Any]) -> list[DiffRow]:
+    """Pairs up `before`/`after` (two `load_report` results) by label,
+    preserving `before`'s label order and appending any labels `after`
+    introduced that `before` didn't have.
+
+    Raises ReportError if the two reports aren't the same kind --
+    diffing a device comparison against a batch-size sweep isn't
+    meaningful, even though both happen to be dicts of the same shape.
+    """
+    if before["kind"] != after["kind"]:
+        raise ReportError(
+            f"Can't diff a {before['kind']!r} report against a {after['kind']!r} "
+            "report -- they're not the same shape."
+        )
+    labels = list(before["rows"]) + [
+        label for label in after["rows"] if label not in before["rows"]
+    ]
+    return [
+        DiffRow(label, before["rows"].get(label), after["rows"].get(label)) for label in labels
+    ]

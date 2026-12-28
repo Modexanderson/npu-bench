@@ -6,16 +6,22 @@ logic" approach."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from npu_bench.quantization import QuantizationError
 from npu_bench.report import (
+    DiffRow,
     ReportError,
+    diff_reports,
+    load_report,
     render_comparison_html,
+    render_comparison_json,
     render_comparison_markdown,
     render_sweep_html,
+    render_sweep_json,
     render_sweep_markdown,
     write_comparison_report,
     write_sweep_report,
@@ -143,6 +149,13 @@ class TestWriteComparisonReport:
         write_comparison_report(path, {"cpu": _result()}, title="t")
         assert path.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
 
+    def test_writes_json_for_a_json_extension(self, tmp_path: Path) -> None:
+        path = tmp_path / "report.json"
+        write_comparison_report(path, {"cpu": _result()}, title="t")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["kind"] == "comparison"
+        assert data["rows"]["cpu"]["provider"] == "CPUExecutionProvider"
+
     def test_rejects_an_unknown_extension(self, tmp_path: Path) -> None:
         path = tmp_path / "report.pdf"
         with pytest.raises(ReportError, match=r"\.pdf"):
@@ -159,3 +172,105 @@ class TestWriteSweepReport:
         path = tmp_path / "sweep.html"
         write_sweep_report(path, [_result(batch_size=1)], title="t")
         assert path.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+    def test_writes_json_for_a_json_extension(self, tmp_path: Path) -> None:
+        path = tmp_path / "sweep.json"
+        write_sweep_report(path, [_result(batch_size=1)], title="t")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["kind"] == "sweep"
+        assert data["rows"]["1"]["throughput_ips"] > 0
+
+
+class TestRenderComparisonJson:
+    def test_has_the_expected_shape(self) -> None:
+        data = render_comparison_json({"cpu": _result()}, title="t")
+        assert data["kind"] == "comparison"
+        assert data["title"] == "t"
+        assert data["rows"]["cpu"]["provider"] == "CPUExecutionProvider"
+        assert data["rows"]["cpu"]["mean_ms"] == pytest.approx(11.0)
+
+    def test_an_error_row_is_just_its_message(self) -> None:
+        data = render_comparison_json({"npu": BenchmarkError("nope\nmore detail")}, title="t")
+        assert data["rows"]["npu"] == {"error": "nope"}
+
+    def test_round_trips_through_json_dumps(self) -> None:
+        data = render_comparison_json(
+            {"gpu": _result(device="gpu", peak_memory_mb=10.0, power_draw_w=5.0)}, title="t"
+        )
+        reloaded = json.loads(json.dumps(data))
+        assert reloaded == data
+
+
+class TestRenderSweepJson:
+    def test_keys_rows_by_batch_size_as_a_string(self) -> None:
+        data = render_sweep_json([_result(batch_size=1), _result(batch_size=4)], title="t")
+        assert set(data["rows"]) == {"1", "4"}
+        assert data["rows"]["4"]["throughput_ips"] > data["rows"]["1"]["throughput_ips"]
+
+
+class TestLoadReport:
+    def test_loads_a_written_json_report(self, tmp_path: Path) -> None:
+        path = tmp_path / "report.json"
+        write_comparison_report(path, {"cpu": _result()}, title="t")
+        data = load_report(path)
+        assert data["kind"] == "comparison"
+        assert data["rows"]["cpu"]["provider"] == "CPUExecutionProvider"
+
+    def test_rejects_a_file_that_isnt_a_report(self, tmp_path: Path) -> None:
+        path = tmp_path / "not-a-report.json"
+        path.write_text(json.dumps({"hello": "world"}), encoding="utf-8")
+        with pytest.raises(ReportError, match="doesn't look like a report"):
+            load_report(path)
+
+    def test_rejects_invalid_json(self, tmp_path: Path) -> None:
+        path = tmp_path / "broken.json"
+        path.write_text("not json at all {{{", encoding="utf-8")
+        with pytest.raises(ReportError):
+            load_report(path)
+
+    def test_rejects_a_missing_file(self, tmp_path: Path) -> None:
+        with pytest.raises(ReportError):
+            load_report(tmp_path / "does-not-exist.json")
+
+
+class TestDiffReports:
+    def test_pairs_up_matching_labels(self) -> None:
+        before = render_comparison_json({"cpu": _result(latencies_ms=(10.0,))}, title="before")
+        after = render_comparison_json({"cpu": _result(latencies_ms=(5.0,))}, title="after")
+
+        rows = diff_reports(before, after)
+
+        assert rows == [
+            DiffRow("cpu", before["rows"]["cpu"], after["rows"]["cpu"]),
+        ]
+
+    def test_a_label_missing_from_before_shows_as_none(self) -> None:
+        before = render_comparison_json({"cpu": _result()}, title="before")
+        after = render_comparison_json(
+            {"cpu": _result(), "npu": _result(device="npu")}, title="after"
+        )
+
+        rows = diff_reports(before, after)
+
+        npu_row = next(row for row in rows if row.label == "npu")
+        assert npu_row.before is None
+        assert npu_row.after is not None
+
+    def test_a_label_missing_from_after_shows_as_none(self) -> None:
+        before = render_comparison_json(
+            {"cpu": _result(), "npu": _result(device="npu")}, title="before"
+        )
+        after = render_comparison_json({"cpu": _result()}, title="after")
+
+        rows = diff_reports(before, after)
+
+        npu_row = next(row for row in rows if row.label == "npu")
+        assert npu_row.before is not None
+        assert npu_row.after is None
+
+    def test_rejects_diffing_different_report_kinds(self) -> None:
+        comparison = render_comparison_json({"cpu": _result()}, title="t")
+        sweep = render_sweep_json([_result(batch_size=1)], title="t")
+
+        with pytest.raises(ReportError, match="not the same shape"):
+            diff_reports(comparison, sweep)
