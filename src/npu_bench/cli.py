@@ -120,7 +120,8 @@ def _resolve_model(model: str) -> str:
 )
 @click.option("--warmup", default=5, show_default=True, help="Untimed warmup runs.")
 @click.option("--iterations", default=20, show_default=True, help="Timed runs to measure.")
-def run(model: str, device: str, warmup: int, iterations: int) -> None:
+@_OUTPUT_OPTION
+def run(model: str, device: str, warmup: int, iterations: int, output: Path | None) -> None:
     """Run a benchmark and report latency/throughput."""
     model_path = _resolve_model(model)
 
@@ -129,7 +130,18 @@ def run(model: str, device: str, warmup: int, iterations: int) -> None:
     except (BenchmarkError, ModelZooError) as error:
         raise click.ClickException(str(error)) from error
 
-    table = Table(title=f"npu-bench: {model} on {result.provider}")
+    title = f"npu-bench: {model} on {result.provider}"
+    if output is not None:
+        # Reuses the comparison report shape with a single row -- a
+        # lone `run` result is the same kind of data `compare` puts in
+        # each row, just without the other devices.
+        try:
+            write_comparison_report(output, {device: result}, title=title)
+        except ReportError as error:
+            raise click.ClickException(str(error)) from error
+        click.echo(f"Report written to {output}")
+
+    table = Table(title=title)
     table.add_column("Metric")
     table.add_column("Value", justify="right")
     table.add_row("Device", result.device.upper())

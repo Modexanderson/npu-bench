@@ -133,7 +133,7 @@ pip install npu-bench[report]
 npu-bench devices               # list available compute devices and execution providers
 npu-bench models list           # list the built-in model zoo
 npu-bench models download NAME  # download and verify a model, caching it in ~/.npu-bench/models
-npu-bench run --model NAME --device cpu   # benchmark a zoo model or file path
+npu-bench run --model NAME --device cpu --output run.md  # benchmark a zoo model or file path
 npu-bench compare --model NAME            # benchmark on NPU, GPU, and CPU side by side
 npu-bench sweep --model NAME --device cpu --batch-sizes 1,2,4,8,16,32  # find the best batch size
 npu-bench quantize --model NAME --device cpu  # benchmark FP32 vs FP16 vs INT8
@@ -266,7 +266,7 @@ each shows its own error row instead of aborting the whole comparison.
 
 ### Reports: `--output report.md` / `--output report.html`
 
-`compare`, `sweep`, and `quantize` all accept `--output PATH`, writing
+`run`, `compare`, `sweep`, and `quantize` all accept `--output PATH`, writing
 a report alongside the usual terminal table -- Markdown or HTML,
 chosen by the file's extension. The terminal table is still printed
 either way; `--output` is additive, not a replacement for it. An HTML

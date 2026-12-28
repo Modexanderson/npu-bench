@@ -258,10 +258,36 @@ class TestRunCommand:
         assert result.exit_code == 0
         assert "--model" in result.output
         assert "--device" in result.output
+        assert "--output" in result.output
 
     def test_help_documents_default_device(self) -> None:
         result = invoke("run", "--help")
         assert "npu" in result.output
+
+    def test_output_writes_a_report_and_still_prints_the_table(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._mock_benchmark(monkeypatch)
+        report_path = tmp_path / "run.md"
+
+        result = invoke("run", "--model", "mobilenetv2", "--output", str(report_path))
+
+        assert result.exit_code == 0
+        assert "DmlExecutionProvider" in result.output  # table still printed
+        assert f"Report written to {report_path}" in result.output
+        assert report_path.read_text(encoding="utf-8").startswith("# npu-bench:")
+
+    def test_output_rejects_an_unknown_extension(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._mock_benchmark(monkeypatch)
+
+        result = invoke(
+            "run", "--model", "mobilenetv2", "--output", str(tmp_path / "report.pdf")
+        )
+
+        assert result.exit_code != 0
+        assert ".pdf" in result.output
 
 
 class TestCompareCommand:

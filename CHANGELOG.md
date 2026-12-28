@@ -91,3 +91,12 @@
   (`report.py`) with renderers for each shape, since both already
   carry the same per-row "real result or a clean failure reason"
   distinction used throughout the rest of the comparison commands.
+- CLI polish: `run` now also accepts `--output PATH`, matching
+  `compare`/`sweep`/`quantize` -- it reuses the comparison report
+  renderer with a single row rather than a separate code path, since a
+  lone `run` result is the same shape as one row of `compare`'s.
+  Checked CI-friendliness directly rather than assuming it: piping
+  `run`'s output to a file (non-tty) confirmed rich already drops
+  color codes on its own, and every failure path already raises a
+  `click.ClickException` (clean message, non-zero exit, no traceback)
+  rather than needing a separate "CI mode" flag.
