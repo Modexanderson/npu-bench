@@ -764,3 +764,63 @@ class TestDiffCommand:
         result = invoke("diff", "--help")
         assert result.exit_code == 0
         assert "driver update" in result.output
+        assert "--max-regression" in result.output
+
+    def test_max_regression_fails_the_build_on_a_real_regression(self, tmp_path: Path) -> None:
+        # mean doubled -> throughput halved -> -50% change
+        self._write_report(tmp_path / "before.json", {"cpu": {"latencies_ms": (5.0,)}})
+        self._write_report(tmp_path / "after.json", {"cpu": {"latencies_ms": (10.0,)}})
+
+        result = invoke(
+            "diff",
+            str(tmp_path / "before.json"),
+            str(tmp_path / "after.json"),
+            "--max-regression",
+            "10",
+        )
+
+        assert result.exit_code != 0
+        assert "dropped by 50.0%" in result.output
+
+    def test_max_regression_passes_within_the_limit(self, tmp_path: Path) -> None:
+        # mean goes from 10ms to 10.5ms -> throughput drops ~4.8%
+        self._write_report(tmp_path / "before.json", {"cpu": {"latencies_ms": (10.0,)}})
+        self._write_report(tmp_path / "after.json", {"cpu": {"latencies_ms": (10.5,)}})
+
+        result = invoke(
+            "diff",
+            str(tmp_path / "before.json"),
+            str(tmp_path / "after.json"),
+            "--max-regression",
+            "10",
+        )
+
+        assert result.exit_code == 0
+
+    def test_without_max_regression_a_regression_does_not_fail_the_build(
+        self, tmp_path: Path
+    ) -> None:
+        self._write_report(tmp_path / "before.json", {"cpu": {"latencies_ms": (5.0,)}})
+        self._write_report(tmp_path / "after.json", {"cpu": {"latencies_ms": (10.0,)}})
+
+        result = invoke("diff", str(tmp_path / "before.json"), str(tmp_path / "after.json"))
+
+        assert result.exit_code == 0
+
+    def test_max_regression_ignores_a_label_missing_from_either_side(
+        self, tmp_path: Path
+    ) -> None:
+        self._write_report(tmp_path / "before.json", {"cpu": {"latencies_ms": (5.0,)}})
+        self._write_report(
+            tmp_path / "after.json", {"cpu": {"latencies_ms": (5.0,)}, "npu": {}}
+        )
+
+        result = invoke(
+            "diff",
+            str(tmp_path / "before.json"),
+            str(tmp_path / "after.json"),
+            "--max-regression",
+            "10",
+        )
+
+        assert result.exit_code == 0

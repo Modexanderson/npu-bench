@@ -320,6 +320,35 @@ Diffing a device comparison against a batch-size sweep is rejected --
 they're not the same shape, and row-by-row label matching between them
 wouldn't mean anything.
 
+`diff --max-regression PCT` turns the comparison into a pass/fail
+check -- it exits non-zero (after printing the table) if any label's
+throughput dropped by more than `PCT` percent, which is what makes
+`diff` usable as a CI gate rather than only something a person reads:
+
+```bash
+npu-bench diff before.json after.json --max-regression 20
+# Error: 'cpu' throughput dropped by 23.4% (limit: 20.0%).
+```
+
+A label missing from one side (or an `error` row on either side)
+can't be compared, so it's never what triggers the failure -- the
+check only ever fires on a label that actually ran on both sides and
+got meaningfully slower.
+
+### CI integration
+
+[`examples/github-actions-benchmark-regression.yml`](examples/github-actions-benchmark-regression.yml)
+is a GitHub Actions workflow that runs `compare` on every pull
+request and fails it if throughput regresses more than 20% against a
+baseline report committed to the repo (`benchmarks/baseline.json`,
+refreshed by re-running the same `compare` command and committing the
+result whenever it needs updating). It's deliberately not part of
+this repo's own CI -- its workflow is specific to whatever model/
+hardware a project wants to track, and shared CI runners are noisy
+enough that a workflow gating on a precise threshold would be
+flaky here. Copy it into your own project and adjust `--model` and
+`--max-regression` for your case.
+
 `devices` output on a Ryzen AI 9 HX 370 with `onnxruntime-directml` installed:
 
 ```

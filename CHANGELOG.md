@@ -114,3 +114,18 @@
   Diffing two reports of different kinds (a device comparison against
   a batch-size sweep) is rejected with a clear error rather than
   producing a meaningless row-by-row match.
+- `npu-bench diff --max-regression PCT`: turns `diff` into a CI gate,
+  exiting non-zero (after printing the table) if any comparable
+  label's throughput dropped by more than `PCT` percent. A label
+  that's missing from one side, or errored on either side, is never
+  what triggers the failure -- extracted the percentage-change
+  calculation `diff`'s table cells already used into a standalone
+  `throughput_pct_change` function so both the display and the gate
+  check agree on what counts as a regression. Added
+  `examples/github-actions-benchmark-regression.yml`, a GitHub Actions
+  workflow showing the pattern end-to-end: benchmark on every PR, diff
+  against a baseline report committed to the repo, fail the job past a
+  threshold. Kept the baseline as a committed file rather than a
+  GitHub Actions cache entry on purpose -- cache entries are immutable
+  per key, so "update the baseline on every main push" fights the
+  cache API rather than working with it.

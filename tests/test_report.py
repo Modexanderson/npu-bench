@@ -23,6 +23,7 @@ from npu_bench.report import (
     render_sweep_html,
     render_sweep_json,
     render_sweep_markdown,
+    throughput_pct_change,
     write_comparison_report,
     write_sweep_report,
 )
@@ -274,3 +275,30 @@ class TestDiffReports:
 
         with pytest.raises(ReportError, match="not the same shape"):
             diff_reports(comparison, sweep)
+
+
+class TestThroughputPctChange:
+    def test_computes_a_positive_change_when_throughput_improves(self) -> None:
+        before = render_comparison_json({"cpu": _result(latencies_ms=(10.0,))}, title="t")
+        after = render_comparison_json({"cpu": _result(latencies_ms=(5.0,))}, title="t")
+        pct = throughput_pct_change(before["rows"]["cpu"], after["rows"]["cpu"])
+        assert pct == pytest.approx(100.0)
+
+    def test_computes_a_negative_change_when_throughput_regresses(self) -> None:
+        before = render_comparison_json({"cpu": _result(latencies_ms=(5.0,))}, title="t")
+        after = render_comparison_json({"cpu": _result(latencies_ms=(10.0,))}, title="t")
+        pct = throughput_pct_change(before["rows"]["cpu"], after["rows"]["cpu"])
+        assert pct == pytest.approx(-50.0)
+
+    def test_none_when_before_is_missing(self) -> None:
+        after = render_comparison_json({"cpu": _result()}, title="t")
+        assert throughput_pct_change(None, after["rows"]["cpu"]) is None
+
+    def test_none_when_after_is_missing(self) -> None:
+        before = render_comparison_json({"cpu": _result()}, title="t")
+        assert throughput_pct_change(before["rows"]["cpu"], None) is None
+
+    def test_none_when_either_side_errored(self) -> None:
+        before = render_comparison_json({"npu": BenchmarkError("nope")}, title="t")
+        after = render_comparison_json({"npu": _result(device="npu")}, title="t")
+        assert throughput_pct_change(before["rows"]["npu"], after["rows"]["npu"]) is None

@@ -1,0 +1,55 @@
+# Example: fail a PR when a benchmark regresses too far against a
+# committed baseline. Not part of this repo's own CI (which only runs
+# the test suite) -- copy this into your own project's .github/workflows/
+# and adjust --model/--max-regression for your case.
+#
+# Why a committed baseline rather than a GitHub Actions cache: cache
+# entries are immutable per key, so "update the baseline on every main
+# push" fights the cache API rather than working with it. A baseline
+# file in the repo, refreshed by a maintainer the same way it was
+# created, is simpler and plainly visible in diffs when it changes.
+#
+# One-time setup:
+#   npu-bench compare --model mobilenetv2 --iterations 30 --output benchmarks/baseline.json
+#   git add benchmarks/baseline.json
+#
+# Re-run that same command (on the same machine/runner, for a fair
+# comparison) and commit the result whenever the baseline needs
+# refreshing -- e.g. after a dependency bump that's expected to change
+# performance.
+#
+# --max-regression is generous (20%) on purpose: shared CI runners are
+# noisy (other jobs on the same host, no control over CPU frequency
+# scaling), so this is realistically suited to catching gross
+# regressions, not fine-grained ones. For precise comparisons, run
+# locally on dedicated hardware instead.
+
+name: Benchmark regression check
+
+on:
+  pull_request:
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install npu-bench[cpu]
+
+      - name: Run benchmark
+        run: npu-bench compare --model mobilenetv2 --iterations 30 --output current.json
+
+      - name: Compare against the committed baseline
+        run: npu-bench diff benchmarks/baseline.json current.json --max-regression 20
+
+      - name: Upload this run's report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-report
+          path: current.json

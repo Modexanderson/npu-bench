@@ -328,6 +328,21 @@ class DiffRow:
     after: dict[str, Any] | None
 
 
+def throughput_pct_change(
+    before: dict[str, Any] | None, after: dict[str, Any] | None
+) -> float | None:
+    """The percentage change in throughput from `before` to `after`.
+    None when either side is missing or errored (nothing to compare),
+    or `before`'s throughput was zero or negative (nothing meaningful
+    to express as a percentage change)."""
+    if before is None or after is None or "error" in before or "error" in after:
+        return None
+    before_tp = before["throughput_ips"]
+    if before_tp <= 0:
+        return None
+    return (after["throughput_ips"] - before_tp) / before_tp * 100
+
+
 def diff_reports(before: dict[str, Any], after: dict[str, Any]) -> list[DiffRow]:
     """Pairs up `before`/`after` (two `load_report` results) by label,
     preserving `before`'s label order and appending any labels `after`

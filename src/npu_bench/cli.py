@@ -17,6 +17,7 @@ from npu_bench.report import (
     ReportError,
     diff_reports,
     load_report,
+    throughput_pct_change,
     write_comparison_report,
     write_sweep_report,
 )
@@ -406,12 +407,9 @@ def _diff_cell(row: dict | None) -> str:
 
 
 def _diff_change(before: dict | None, after: dict | None) -> str:
-    if before is None or after is None or "error" in before or "error" in after:
+    pct = throughput_pct_change(before, after)
+    if pct is None:
         return "-"
-    before_tp, after_tp = before["throughput_ips"], after["throughput_ips"]
-    if before_tp <= 0:
-        return "-"
-    pct = (after_tp - before_tp) / before_tp * 100
     color = "green" if pct >= 0 else "red"
     sign = "+" if pct >= 0 else ""
     return f"[{color}]{sign}{pct:.1f}%[/{color}]"
@@ -420,7 +418,14 @@ def _diff_change(before: dict | None, after: dict | None) -> str:
 @main.command()
 @click.argument("before", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.argument("after", type=click.Path(exists=True, dir_okay=False, path_type=Path))
-def diff(before: Path, after: Path) -> None:
+@click.option(
+    "--max-regression",
+    type=float,
+    default=None,
+    help="Exit with an error if any label's throughput dropped by more than this many "
+    "percent -- for failing a CI job on a real performance regression.",
+)
+def diff(before: Path, after: Path, max_regression: float | None) -> None:
     """Diff two saved JSON reports by throughput, e.g. BEFORE and AFTER
     a driver update.
 
@@ -446,7 +451,11 @@ def diff(before: Path, after: Path) -> None:
     table.add_column("After", justify="right")
     table.add_column("Throughput change", justify="right")
 
+    worst_label, worst_pct = None, None
     for row in rows:
+        pct = throughput_pct_change(row.before, row.after)
+        if pct is not None and (worst_pct is None or pct < worst_pct):
+            worst_label, worst_pct = row.label, pct
         table.add_row(
             row.label.upper(),
             _diff_cell(row.before),
@@ -455,3 +464,9 @@ def diff(before: Path, after: Path) -> None:
         )
 
     Console(width=100).print(table)
+
+    if max_regression is not None and worst_pct is not None and worst_pct < -max_regression:
+        raise click.ClickException(
+            f"{worst_label!r} throughput dropped by {-worst_pct:.1f}% "
+            f"(limit: {max_regression:.1f}%)."
+        )
