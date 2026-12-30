@@ -1,5 +1,9 @@
 # npu-bench
 
+[![CI](https://github.com/Modexanderson/npu-bench/actions/workflows/ci.yml/badge.svg)](https://github.com/Modexanderson/npu-bench/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](#license)
+
 Benchmarking toolkit for AMD/Intel NPUs and other on-device AI
 accelerators, built on [ONNX Runtime](https://onnxruntime.ai). Runs a
 model across whatever execution providers are available on the
@@ -9,6 +13,41 @@ memory side by side.
 > **Status:** early but functional. `devices`, `models`, and `run`
 > all work end-to-end on CPU and GPU. NPU benchmarking via DirectML
 > doesn't work yet on the standard PyPI packages -- see below.
+
+## Quickstart
+
+```bash
+pip install npu-bench[cpu]
+npu-bench models download mobilenetv2
+npu-bench run --model mobilenetv2 --device cpu
+```
+
+That's a real benchmark result in three commands, no model files or
+device setup of your own needed -- `mobilenetv2` is pulled from the
+built-in model zoo and verified by checksum. Swap in `[directml]`
+instead of `[cpu]` (Windows only) and `--device gpu` to benchmark a
+GPU via DirectML. See [Installation](#installation) and
+[Usage](#usage) below for the rest of the extras and commands.
+
+## Supported hardware
+
+What actually works today, found by running against real hardware
+rather than trusting vendor docs -- see the investigation notes below
+each row:
+
+| Vendor            | Device | Path                                    | Status |
+|-------------------|--------|------------------------------------------|--------|
+| Any                | CPU    | `CPUExecutionProvider`                   | ✅ Works |
+| NVIDIA             | GPU    | `DmlExecutionProvider`                   | ✅ Works |
+| AMD                | GPU (iGPU) | `DmlExecutionProvider`               | ✅ Works (verified: Radeon 890M) |
+| Intel / Qualcomm   | GPU    | `DmlExecutionProvider`                   | ❓ Untested, same code path as above |
+| AMD                | NPU (XDNA) | `DmlExecutionProvider`               | ❌ Not yet -- see [below](#why-onnx-runtime--directml-not-a-vendor-sdk) |
+| AMD                | NPU (XDNA) | `VitisAIExecutionProvider` via Windows ML | ⚠️ Installs and registers, but claims zero nodes without AMD's proprietary Ryzen AI SDK -- see [Day 14](#day-14-revisiting-windows-ml----the-package-identity-wall-falls-a-new-one-appears) |
+| Intel              | NPU    | `DmlExecutionProvider`                   | ❓ Untested, likely blocked by the same PyPI `device_filter` limitation as AMD |
+
+`npu-bench devices` tells you what it actually finds and can target on
+your machine -- the table above is this project's own hardware (a
+Ryzen AI 9 HX 370 laptop with an RTX 4070), not a guarantee for yours.
 
 ## Why ONNX Runtime + DirectML, not a vendor SDK
 
@@ -342,6 +381,12 @@ formats.
 npu-bench compare --model mobilenetv2 --output mobilenetv2-compare.html
 # Report written to mobilenetv2-compare.html
 ```
+
+An HTML report, rendered in a real browser (this machine's actual GPU/CPU
+numbers for `mobilenetv2`, NPU row included to show how a failed device
+is reported rather than silently omitted):
+
+![Sample HTML report: a throughput bar chart above a table of per-device latency, throughput, memory, and GPU power](docs/assets/sample-report.png)
 
 ### `diff`: compare two saved JSON reports
 

@@ -163,3 +163,12 @@
   suite run. Fixed by seeding `tmp_path` with a copy of the real cached
   model instead of letting `get_model` hit the network; full suite
   dropped from ~204s to ~51s.
+- **Day 16, README polish:** added CI/Python/license badges, a
+  Quickstart section (three commands to a real result, before the
+  full install/usage docs), and a "Supported hardware" table that
+  distills the whole DirectML/Windows ML investigation into one
+  at-a-glance status per vendor/device combination, with links to the
+  relevant findings below. Also generated a real `compare --output
+  report.html` report against this machine's actual hardware and
+  screenshotted it (headless Chrome) into `docs/assets/sample-report.png`,
+  embedded in the Reports section -- not a mockup.
