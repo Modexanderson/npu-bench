@@ -129,3 +129,24 @@
   GitHub Actions cache entry on purpose -- cache entries are immutable
   per key, so "update the baseline on every main push" fights the
   cache API rather than working with it.
+- **Day 14, revisiting the NPU:** re-checked Day 5's "Windows ML needs
+  MSIX package identity, not pursued" conclusion against current
+  reality rather than assuming it still held, and it turned out to be
+  wrong in a useful way. The missing piece was one more pip package,
+  `wasdk-Microsoft.Windows.ApplicationModel.DynamicDependency.Bootstrap`
+  -- its `initialize()` context manager gives an unpackaged `python.exe`
+  the package identity `ExecutionProviderCatalog.get_default()` needs,
+  no signed MSIX install required. With it, `find_all_providers()`
+  lists real vendor EPs (including `VitisAIExecutionProvider` for this
+  machine's AMD NPU), and `ensure_ready_async()` genuinely downloads
+  and installs AMD's real NPU EP package via Windows ML. It still can't
+  benchmark an unmodified model, though: `VitisAIExecutionProvider`
+  claims zero nodes once a session actually runs, because (per the
+  installed package's own DLLs) it needs a model pre-compiled through
+  AMD's separate, proprietary Ryzen AI Software SDK first -- a stock
+  ONNX Model Zoo file was never compiled for this target. No code
+  changes from this -- documented the deeper finding in README, and
+  deliberately didn't merge any of this session's Windows ML packages
+  into `npu-bench` (same proportionality call as CUDA in Day 6, sharper
+  here since even a working install would make benchmarking
+  model-specific rather than "point this at any ONNX model").

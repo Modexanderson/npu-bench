@@ -85,13 +85,12 @@ It doesn't work from this CLI, and the reason is specific enough to be
 worth recording: `ExecutionProviderCatalog.get_default()` raises
 `OSError: [WinError -2147009196] The process has no package identity`.
 Windows ML's catalog API requires the calling process to have MSIX
-package identity -- a sparse package registration or a full MSIX
-install -- which a plain `python.exe` run from a virtualenv doesn't
-have. This isn't an npu-bench bug or a missing pip install; it's
-Microsoft's packaging model for this specific API, and giving an
-unpackaged CLI tool package identity is real, separate work (signing
-and registering a sparse MSIX package) disproportionate to what Day 5
-could reasonably take on.
+package identity, which a plain `python.exe` run from a virtualenv
+doesn't have. At the time, giving an unpackaged CLI tool package
+identity looked like it would mean signing and registering a sparse
+MSIX package -- real, separate work disproportionate to what Day 5
+could reasonably take on. **That assumption turned out to be wrong --
+see Day 14 below, which revisits this with the actual missing piece.**
 
 Given that, `npu-bench` auto-selects the best *actually-working*
 provider for a requested device type rather than assuming one SDK is
@@ -105,6 +104,67 @@ failure. On a machine with a working Vitis AI EP install (the classic
 wheel-based one, not Windows ML), this means `--device npu` would just
 work; on this machine, every NPU candidate currently fails to
 activate, and the error says exactly which ones were tried and why.
+
+### Day 14: revisiting Windows ML -- the package-identity wall falls, a new one appears
+
+Scheduled to validate benchmarks on this machine's real NPU. Before
+accepting Day 5's conclusion as final, re-checked it against current
+reality rather than assuming four months (and several `onnxruntime-*`
+point releases) changed nothing -- they hadn't changed the DirectML
+story (`device_filter='npu'` still fails identically on the latest
+`onnxruntime-directml` 1.24.4), but they *had* changed the Windows ML
+one.
+
+The package-identity wall doesn't need a signed MSIX install after
+all -- it needs one more pip package Day 5 didn't know to look for:
+`wasdk-Microsoft.Windows.ApplicationModel.DynamicDependency.Bootstrap`.
+Wrapping the Windows ML calls in its `initialize()` context manager
+grants an ordinary unpackaged `python.exe` the package identity
+`ExecutionProviderCatalog.get_default()` needs, and it then works
+cleanly: `find_all_providers()` lists real vendor EPs, including
+`VitisAIExecutionProvider` for this machine's AMD NPU. Getting the
+matching `winrt-Windows.Foundation`/`winrt-Windows.Foundation.Collections`
+versions installed took some trial and error -- pip's resolver picked
+the newest release of each by default, which conflicted with the
+`winrt-runtime~=3.2.1.0` pin `wasdk-Microsoft.Windows.AI.MachineLearning`
+already required; pinning all of them to the matching `3.2.1` line
+fixed it.
+
+From there, `provider.ensure_ready_async().get()` genuinely downloaded
+and installed AMD's real NPU execution provider package (over 700MB,
+via Windows ML's on-demand MSIX delivery) onto this machine, landing at
+`C:\Program Files\WindowsApps\Microsoft.WinML.AMD.NPU.EP.Framework...\`,
+and `onnxruntime.register_execution_provider_library()` picked it up --
+`VitisAIExecutionProvider` appeared in `get_available_providers()` for
+the first time all project.
+
+It still doesn't run a model, though, and this time the reason is a
+different one: creating a session with
+`providers=['VitisAIExecutionProvider']` places every node on
+`CPUExecutionProvider` anyway -- no error, no warning, even at ONNX
+Runtime's most verbose logging level. The installed EP package's
+contents point at why: alongside `onnxruntime_vitisai_ep.dll` it ships
+`dyn_dispatch_core.dll`, `me_aie4.dll`, and `waic_mlir.dll` -- AMD's own
+NPU compiler/runtime stack. The Vitis AI EP has historically required
+a model to be pre-quantized and compiled through that toolchain before
+it can run on the NPU at all; a stock FP32 ONNX Model Zoo file like
+`mobilenetv2-12.onnx` was never compiled for this target, so the EP
+has nothing it can claim, silently and without complaint.
+
+Getting further would mean installing AMD's separate Ryzen AI Software
+SDK (its own multi-GB, proprietary quantizer and compiler) and
+recompiling every benchmark model specifically for this NPU before it
+could be benchmarked at all -- the same proportionality call as CUDA in
+Day 6, but sharper here: even a successful install would make `quantize`
+and `compare` fundamentally model-specific rather than "point this at
+any ONNX model," which doesn't fit this tool's design. Not pursuing it
+further, and not merging any of this session's Windows ML packages into
+`npu-bench` itself -- the bootstrap/catalog flow is also a structurally
+different code path (the entire session lifetime needs to live inside
+the `initialize()` context manager) than the simple `providers=[name]`
+list `_default_create_session` uses for every other candidate today,
+and wiring in a path that still can't run an unmodified model wouldn't
+earn its complexity.
 
 ## Installation
 
