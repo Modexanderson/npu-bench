@@ -7,14 +7,24 @@ a fake rather than needing a second real model fixture to prove it."""
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
 
 from npu_bench.devices import Device
-from npu_bench.models import UnknownModelError
+from npu_bench.models import MODEL_ZOO, UnknownModelError, get_model
 from npu_bench.quantization import QuantizationError, compare_precisions, convert_to_fp16
 from npu_bench.runner import BenchmarkError, BenchmarkResult
+
+
+def _seed_cached_mobilenetv2(cache_dir: Path) -> None:
+    """Copies the already-downloaded real mobilenetv2 model into an
+    otherwise-empty cache_dir, so tests that need a real fp32 file on
+    disk (to exercise a monkeypatched conversion step, not the
+    download itself) don't re-fetch it from the network every run."""
+    real_path = get_model("mobilenetv2")
+    shutil.copy(real_path, cache_dir / MODEL_ZOO["mobilenetv2"].filename)
 
 
 class _FakeNode:
@@ -149,6 +159,7 @@ class TestComparePrecisions:
             "npu_bench.quantization.convert_to_fp16",
             lambda *a, **k: (_ for _ in ()).throw(QuantizationError("can't load")),
         )
+        _seed_cached_mobilenetv2(tmp_path)
 
         results = compare_precisions(
             "mobilenetv2",
@@ -185,6 +196,7 @@ class TestComparePrecisions:
             return dest
 
         monkeypatch.setattr("npu_bench.quantization.convert_to_fp16", fake_convert)
+        _seed_cached_mobilenetv2(tmp_path)
 
         compare_precisions(
             "mobilenetv2",

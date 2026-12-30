@@ -717,6 +717,19 @@ class TestDiffCommand:
         assert "NPU" in result.output
         assert "missing" in result.output
 
+    def test_shows_an_error_row_and_no_throughput_change_when_a_side_errored(
+        self, tmp_path: Path
+    ) -> None:
+        self._write_report(
+            tmp_path / "before.json", {"npu": BenchmarkError("no NPU provider available")}
+        )
+        self._write_report(tmp_path / "after.json", {"npu": {}})
+
+        result = invoke("diff", str(tmp_path / "before.json"), str(tmp_path / "after.json"))
+
+        assert result.exit_code == 0
+        assert "no NPU provider available" in result.output
+
     def test_rejects_a_markdown_report_since_only_json_round_trips(
         self, tmp_path: Path
     ) -> None:

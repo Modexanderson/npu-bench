@@ -302,3 +302,10 @@ class TestThroughputPctChange:
         before = render_comparison_json({"npu": BenchmarkError("nope")}, title="t")
         after = render_comparison_json({"npu": _result(device="npu")}, title="t")
         assert throughput_pct_change(before["rows"]["npu"], after["rows"]["npu"]) is None
+
+    def test_none_when_before_throughput_is_zero(self) -> None:
+        # A zero-length-mean result (e.g. a single 0ms latency) has no
+        # meaningful baseline to express a percentage change against.
+        before = render_comparison_json({"cpu": _result(latencies_ms=(0.0,))}, title="t")
+        after = render_comparison_json({"cpu": _result(latencies_ms=(5.0,))}, title="t")
+        assert throughput_pct_change(before["rows"]["cpu"], after["rows"]["cpu"]) is None

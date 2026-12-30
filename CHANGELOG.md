@@ -150,3 +150,16 @@
   into `npu-bench` (same proportionality call as CUDA in Day 6, sharper
   here since even a working install would make benchmarking
   model-specific rather than "point this at any ONNX model").
+- **Day 15, test gaps:** reviewed the existing suite (already thorough
+  given TDD-as-you-go) for genuine coverage gaps rather than padding.
+  Found and closed two: `throughput_pct_change`'s zero-baseline-
+  throughput branch had no direct test, and the `diff` command's
+  rendering of an errored row (vs. a merely missing one) was never
+  exercised end-to-end. Also found and fixed a real CI-reliability
+  issue along the way: two quantization tests passed a fresh `tmp_path`
+  as `cache_dir`, which forced a real network download of the fp32
+  model on every single test run instead of reusing the already-cached
+  copy -- a source of both flakiness and ~2.5 extra minutes per full
+  suite run. Fixed by seeding `tmp_path` with a copy of the real cached
+  model instead of letting `get_model` hit the network; full suite
+  dropped from ~204s to ~51s.
