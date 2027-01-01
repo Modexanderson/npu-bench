@@ -1,5 +1,14 @@
 ## Unreleased
 
+## 1.0.1 - 2027-01-01
+
+- Fix: `npu-bench --version` reported `0.0.1` in the published 1.0.0
+  wheel -- `__version__` was a hardcoded string in `__init__.py` that
+  never got bumped alongside `pyproject.toml`'s version, while the
+  package's own install metadata (what PyPI actually shows) was
+  correct. Now reads the version from installed package metadata
+  (`importlib.metadata.version`) so the two can't drift apart again.
+
 ## 1.0.0 - 2027-01-01
 
 - Project scaffold: CLI skeleton (`devices`, `run`), packaging, CI

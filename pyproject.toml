@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "npu-bench"
-version = "1.0.0"
+version = "1.0.1"
 description = "Benchmarking toolkit for AMD/Intel NPUs and other on-device AI accelerators, via ONNX Runtime."
 readme = "README.md"
 license = "MIT"
