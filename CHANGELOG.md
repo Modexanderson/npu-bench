@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 1.0.0 - 2027-01-01
+
 - Project scaffold: CLI skeleton (`devices`, `run`), packaging, CI
 - Hardware detection (`npu-bench devices`): enumerates CPU/GPU/NPU via
   Windows PnP device classes, cross-referenced against installed ONNX
