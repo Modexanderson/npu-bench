@@ -48,6 +48,9 @@ each row:
 `npu-bench devices` tells you what it actually finds and can target on
 your machine -- the table above is this project's own hardware (a
 Ryzen AI 9 HX 370 laptop with an RTX 4070), not a guarantee for yours.
+See [docs/hardware-compatibility.md](docs/hardware-compatibility.md)
+for the detailed version (what's verified vs. inferred vs. untested,
+and how to report your own hardware).
 
 ## Why ONNX Runtime + DirectML, not a vendor SDK
 
@@ -475,6 +478,14 @@ pip install -e ".[dev]"
 pytest
 ruff check .
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full dev setup
+(including the `onnxruntime`/`onnxruntime-directml` swap needed to
+test DirectML-specific paths) and code style this project follows.
+[docs/hardware-compatibility.md](docs/hardware-compatibility.md) has
+the detailed version of the Supported hardware table above, including
+what to include if you want to report results from hardware this
+project hasn't seen yet.
 
 ## License
 

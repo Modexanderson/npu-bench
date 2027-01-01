@@ -172,3 +172,13 @@
   report.html` report against this machine's actual hardware and
   screenshotted it (headless Chrome) into `docs/assets/sample-report.png`,
   embedded in the Reports section -- not a mockup.
+- **Day 17, contributing + hardware docs:** added `CONTRIBUTING.md`
+  (dev setup including the `onnxruntime`/`onnxruntime-directml` swap
+  needed to test DirectML paths, code style this project actually
+  follows, how to add a zoo model, PR expectations) and
+  `docs/hardware-compatibility.md` (the detailed version of the
+  README's Supported hardware table -- what's verified vs. inferred
+  vs. untested, and what to include when reporting hardware this
+  project hasn't seen). Added a matching GitHub issue template
+  (`.github/ISSUE_TEMPLATE/hardware-report.md`) so reporting is a
+  form, not a blank issue. README links to both.
